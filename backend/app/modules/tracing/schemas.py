@@ -79,7 +79,7 @@ class TraceIn(BaseModel):
 
 
 class TraceBatchIn(BaseModel):
-    traces: list[TraceIn] = Field(min_length=1)
+    traces: list[TraceIn] = Field(min_length=1)  # upper bound: settings.max_ingest_batch (router)
 
 
 class IngestResult(BaseModel):

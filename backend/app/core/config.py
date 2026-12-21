@@ -43,6 +43,8 @@ class Settings(BaseSettings):
 
     # Rate limits (requests per window)
     rate_limit_enabled: bool = True
+    # Largest accepted request body (bytes). Dataset uploads and trace batches must fit; 0 disables the check.
+    max_request_body_bytes: int = 25 * 1024 * 1024
     rate_limit_auth_per_minute: int = 20
     rate_limit_default_per_minute: int = 600
     rate_limit_ingest_per_minute: int = 3000
@@ -53,6 +55,11 @@ class Settings(BaseSettings):
 
     # Alerting
     alert_sweep_interval_seconds: int = 60
+    # How often trace retention (per-project retention_days) is enforced.
+    retention_sweep_interval_seconds: int = 3600
+    # Alert webhooks are posted by the server, so private/loopback/link-local destinations are refused
+    # (SSRF guard). Enable only for local development against a webhook receiver on your own machine.
+    webhook_allow_private_networks: bool = False
 
     # Observability of the platform itself
     otel_exporter_otlp_endpoint: str | None = None

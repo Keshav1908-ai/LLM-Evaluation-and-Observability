@@ -8,11 +8,11 @@ from collections import defaultdict
 from typing import Any
 
 
-def percentile(values: list[float], p: float) -> float | None:
+def percentile(values: list[float], p: float, *, presorted: bool = False) -> float | None:
     """Linear-interpolated percentile (same definition as PostgreSQL percentile_cont)."""
     if not values:
         return None
-    s = sorted(values)
+    s = values if presorted else sorted(values)
     if len(s) == 1:
         return float(s[0])
     k = (len(s) - 1) * p

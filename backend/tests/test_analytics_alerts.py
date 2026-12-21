@@ -145,3 +145,28 @@ async def test_provider_secrets_never_returned(api: ApiClient) -> None:
     # missing key for a provider that requires one
     r = await api.post("/api/v1/providers", json={"name": "anth", "provider": "anthropic"})
     assert r.status_code == 422
+
+
+async def test_webhook_url_must_be_http(api: ApiClient) -> None:
+    url = f"/api/v1/projects/{api.project_id}/settings"
+    settings = (await api.get(url)).json()
+    settings["notifications"]["webhook_url"] = "javascript:alert(1)"
+    assert (await api.put(url, json=settings)).status_code == 422
+    settings["notifications"]["webhook_url"] = "https://hooks.example.com/x"
+    assert (await api.put(url, json=settings)).json()["notifications"]["webhook_url"] == "https://hooks.example.com/x"
+
+
+async def test_webhook_ssrf_guard_blocks_private_destinations() -> None:
+    import pytest
+
+    from app.modules.alerts.channels import UnsafeDestinationError, check_webhook_destination
+
+    for bad in ("http://127.0.0.1:8000/hook", "http://169.254.169.254/latest/meta-data", "http://10.0.0.5/x", "http://[::1]/x", "ftp://example.com/x"):
+        with pytest.raises(UnsafeDestinationError):
+            await check_webhook_destination(bad)
+    s = get_settings()
+    s.webhook_allow_private_networks = True
+    try:
+        await check_webhook_destination("http://127.0.0.1:8000/hook")  # allowed when explicitly opted in
+    finally:
+        s.webhook_allow_private_networks = False

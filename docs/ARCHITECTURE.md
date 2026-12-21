@@ -11,57 +11,95 @@
 
 ## 2. System overview
 
+```mermaid
+flowchart LR
+    subgraph Clients
+        B["Browser"]
+        SDK["Python SDK<br/>@observe · OpenAI/Anthropic/LangChain/FastAPI"]
+        OT["Any OpenTelemetry exporter<br/>(OTLP/HTTP JSON)"]
+    end
+
+    subgraph Web["Next.js :3000"]
+        UI["App Router UI<br/>TanStack Query · Recharts · Monaco"]
+        RW["/api/* rewrite<br/>(same-origin cookies)"]
+    end
+
+    subgraph API["FastAPI :8000"]
+        MW["Middleware<br/>request id · body limit · rate limit · metrics"]
+        AUTH["Auth deps<br/>session+CSRF or Bearer key → ProjectContext"]
+        MOD["Domain modules<br/>tracing · prompts · datasets · evaluations<br/>experiments · analytics · alerts · settings"]
+        PA["Provider adapters<br/>OpenAI · Anthropic · Gemini · Ollama<br/>OpenAI-compatible · Mock"]
+    end
+
+    subgraph Jobs["Job runner"]
+        Q["ARQ worker (Redis)<br/>or in-process InlineQueue"]
+        EV["Evaluation engine<br/>21 metrics + LLM judge"]
+        SW["Periodic sweeps<br/>alerts · retention"]
+    end
+
+    DB[("PostgreSQL 16<br/>or SQLite (dev)")]
+    R[("Redis (optional)<br/>queue + rate limits")]
+    LLM["LLM provider APIs"]
+    HOOK["Webhook endpoints"]
+
+    B --> UI --> RW --> MW
+    SDK -- "Bearer lli_…" --> MW
+    OT -- "Bearer lli_…" --> MW
+    MW --> AUTH --> MOD
+    MOD --> DB
+    MOD --> PA --> LLM
+    MOD -- enqueue --> Q
+    Q --- R
+    MW -. limits .- R
+    Q --> EV --> PA
+    EV --> DB
+    Q --> SW --> DB
+    SW --> HOOK
 ```
-             ┌──────────────────────────────┐
- Browser ───►│ Next.js (App Router) :3000    │  /api/* rewritten (same-origin cookies)
-             └──────────────┬───────────────┘
-                            │ HTTP (cookie session + CSRF header)
- SDK / OTLP ───────────────►│ HTTP (Bearer project API key)
-                            ▼
-             ┌──────────────────────────────┐        ┌─────────────────────┐
-             │ FastAPI app :8000             │◄──────►│ PostgreSQL / SQLite │
-             │  routers → services → repos   │        └─────────────────────┘
-             │  provider adapters            │        ┌─────────────────────┐
-             │  evaluation engine            │◄──────►│ Redis (optional)    │
-             └──────────────┬───────────────┘        └─────────▲───────────┘
-                            │ enqueue job                         │
-                            ▼                                     │
-             ┌──────────────────────────────┐                    │
-             │ Worker: ARQ (Redis) or        │────────────────────┘
-             │ in-process asyncio runner     │  evaluation runs, alert sweeps,
-             └──────────────────────────────┘  regression detection, retention
-```
+
+The same code runs in both infrastructure modes:
+
+| | Development default | Production-like |
+|---|---|---|
+| Database | SQLite (`create_all` on start) | PostgreSQL 16 (Alembic migrations) |
+| Jobs | `InlineQueue`: asyncio tasks inside the API process | `ArqQueue` + `arq app.jobs.worker.WorkerSettings` |
+| Rate limiting | in-memory, per process | Redis, shared across processes |
+| Start-up | `uvicorn app.main:app` | API + worker processes, `docker compose up` for PG/Redis |
 
 ## 3. Backend layout
 
 ```
 backend/app/
-  main.py                 app factory, middleware, router registration
-  core/                   config, db, security, crypto, errors, logging,
-                          pagination, rate limiting, redaction, telemetry, deps
-  models/                 SQLAlchemy models (one module per domain)
-  modules/<domain>/       router.py · service.py · repository.py · schemas.py
-     auth, organizations, projects, api_keys, providers, models_catalog,
-     tracing, otel, prompts, datasets, evaluations, experiments,
-     analytics, alerts, notifications, audit, settings, search, jobs
-  integrations/providers/ base.py + openai, anthropic, gemini, ollama,
-                          openai_compatible, mock adapters + registry
-  evaluation/             metrics/ (pure functions), registry, engine, judge
-  jobs/                   queue abstraction (ARQ | inline), task functions, worker
-  seed/                   deterministic demo-data generator
+  main.py                 app factory, middleware, router registration, /health, /metrics
+  core/                   config, database, security (Argon2, tokens), crypto (Fernet), errors,
+                          logging, pagination, rate_limit, body_limit, redaction, telemetry, audit,
+                          permissions (RBAC matrix), deps (auth + ProjectContext)
+  models/                 SQLAlchemy 2 models, one module per domain
+  modules/<domain>/       router.py · service.py · schemas.py (tracing also has repository.py)
+     auth, organizations, projects, providers, tracing (+ otel.py, ingestion.py),
+     prompts, datasets, evaluations, experiments, analytics, alerts (+ channels.py),
+     notifications, search, jobs
+  integrations/providers/ base.py + openai, anthropic, gemini, ollama, mock adapters + registry
+                          (openai_compatible reuses the OpenAI adapter with a custom base URL)
+  evaluation/             metrics/ (pure functions), registry, engine, judge, summary,
+                          custom_evaluators
+  jobs/                   queue abstraction (ARQ | inline), task functions, ARQ worker
+  seed/                   deterministic demo-data generator (python -m app.seed)
+migrations/               Alembic: 0001 initial schema, 0002 analytics covering indexes
 ```
 
-**Layering rule**: routers handle HTTP + auth dependencies only; services own business rules and transactions; repositories own SQL. Evaluation metrics are pure, synchronous functions with no DB or network access (except the judge, which receives a provider adapter by injection), which makes them trivially unit-testable.
+**Layering rule**: routers handle HTTP and auth dependencies only; services own business rules, transactions and SQL (the trace list/detail queries live in `tracing/repository.py` because they are shared by several routes). Evaluation metrics are pure, synchronous functions with no DB or network access (except the judge, which receives a provider adapter by injection), which makes them trivially unit-testable.
 
 ## 4. Request lifecycle
 
 1. `RequestContextMiddleware` assigns `X-Request-ID`, times the request, emits a structured JSON log line and a Prometheus histogram sample.
-2. `RateLimitMiddleware` applies a sliding-window limit keyed by client IP + route class (auth endpoints are stricter). Redis-backed when available, in-memory otherwise.
-3. Authentication dependency resolves either:
+2. `BodySizeLimitMiddleware` (pure ASGI) rejects bodies over `MAX_REQUEST_BODY_BYTES` with 413 — by `Content-Length` up front, or while streaming when the length is unknown — before anything is parsed.
+3. `RateLimitMiddleware` applies a per-minute limit keyed by route class (auth / ingest / default), client IP and, for API-key callers, the key prefix. Redis-backed when available, in-memory otherwise.
+4. Authentication dependency resolves either:
    - **Session cookie** (`llminsight_session`, HttpOnly, SameSite=Lax) → server-side `sessions` row (token stored as SHA-256 hash). Mutating requests must carry `X-CSRF-Token` equal to the session's CSRF token (double-submit).
    - **Bearer API key** (`lli_…`) → `api_keys` row (hash lookup) bound to exactly one project; scopes restrict it to ingestion/read.
-4. `ProjectContext` dependency reads `X-Project-ID` (or the API key's project), loads org + project membership and asserts the requested permission (see SECURITY.md for the matrix).
-5. Service executes, writes an audit log entry for state-changing actions, and returns Pydantic schemas. Errors are raised as `AppError` subclasses and rendered as `{ "error": { code, message, details, request_id } }`.
+5. `ProjectContext` dependency reads `X-Project-ID` (or the API key's project), loads org + project membership and asserts the requested permission (see SECURITY.md for the matrix).
+6. Service executes, writes an audit log entry for state-changing actions, and returns Pydantic schemas. Errors are raised as `AppError` subclasses and rendered as `{ "error": { code, message, details, request_id } }`.
 
 ## 5. Tracing pipeline
 

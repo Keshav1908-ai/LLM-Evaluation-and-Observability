@@ -15,7 +15,7 @@ export function spanColor(type: string): string {
   return SERIES[i >= 0 ? i : 6];
 }
 
-/** Assign colors to keys by first appearance and keep them stable across filters. */
+/** Assign colors to keys in sorted order, so the same key gets the same color whatever order the data arrives in. */
 export function colorMap(keys: string[]): Record<string, string> {
   const out: Record<string, string> = {};
   [...keys].sort().forEach((k, i) => {
@@ -26,4 +26,17 @@ export function colorMap(keys: string[]): Record<string, string> {
 
 export function copyText(text: string): Promise<void> {
   return navigator.clipboard.writeText(text);
+}
+
+/** Environment colours are stored as names (e.g. "emerald"); map them to concrete swatches. */
+export const ENV_COLORS: Record<string, string> = {
+  emerald: "#10b981",
+  sky: "#0ea5e9",
+  amber: "#f59e0b",
+  violet: "#8b5cf6",
+  rose: "#f43f5e",
+  slate: "#64748b",
+};
+export function envColor(name: string | null | undefined): string {
+  return (name && ENV_COLORS[name]) || ENV_COLORS.slate;
 }

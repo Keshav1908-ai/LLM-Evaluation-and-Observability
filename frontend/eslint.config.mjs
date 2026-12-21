@@ -12,6 +12,10 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Vendored Monaco build copied by scripts/sync-monaco.mjs, and test artefacts.
+    "public/monaco/**",
+    "playwright-report/**",
+    "test-results/**",
   ]),
 ]);
 

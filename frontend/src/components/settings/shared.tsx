@@ -39,3 +39,42 @@ export function useProjectSettings() {
   });
   return { query, save };
 }
+
+/** Compact table used throughout settings (small lists that don't need sorting/virtualisation). */
+export function SettingsTable({ head, children, empty }: { head: React.ReactNode[]; children: React.ReactNode; empty?: React.ReactNode }) {
+  const rows = React.Children.toArray(children).filter(Boolean);
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-sm">
+        <thead>
+          <tr className="border-b border-line">
+            {head.map((h, i) => (
+              <th key={i} scope="col" className="px-4 py-2 text-left text-xs font-medium whitespace-nowrap text-subtle last:text-right">
+                {h}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-line">
+          {rows.length ? (
+            rows
+          ) : (
+            <tr>
+              <td colSpan={head.length} className="px-4 py-8 text-center text-sm text-subtle">
+                {empty ?? "Nothing here yet."}
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+export function Td({ children, className, title }: { children?: React.ReactNode; className?: string; title?: string }) {
+  return (
+    <td title={title} className={["px-4 py-2.5 align-middle last:text-right", className].filter(Boolean).join(" ")}>
+      {children}
+    </td>
+  );
+}

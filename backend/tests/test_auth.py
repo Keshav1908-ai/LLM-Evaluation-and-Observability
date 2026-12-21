@@ -92,3 +92,10 @@ async def test_theme_preference_persists(api: ApiClient) -> None:
     r = await api.patch("/api/v1/auth/me", json={"preferences": {"theme": "light"}})
     assert r.status_code == 200
     assert (await api.get("/api/v1/auth/me")).json()["user"]["preferences"]["theme"] == "light"
+
+
+async def test_wrong_current_password_keeps_session(api: ApiClient) -> None:
+    r = await api.post("/api/v1/auth/change-password", json={"current_password": "nope-Wrong-123", "new_password": "Another-Passw0rd!"})
+    assert r.status_code == 422
+    assert r.json()["error"]["details"][0]["loc"][-1] == "current_password"
+    assert (await api.get("/api/v1/auth/me")).status_code == 200  # still signed in

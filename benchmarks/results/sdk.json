@@ -1,0 +1,54 @@
+{
+  "environment": {
+    "python": "3.12.6",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "machine": "Intel64 Family 6 Model 154 Stepping 3, GenuineIntel"
+  },
+  "requests": 20000,
+  "spans_per_request": 3,
+  "traces_captured_in_memory": 0,
+  "server_unreachable_wall_s": 3.31,
+  "results": [
+    {
+      "config": "baseline (no SDK)",
+      "n": 20000,
+      "mean_us": 0.7,
+      "p50_us": 0.7,
+      "p99_us": 1.6,
+      "max_us": 18.0,
+      "overhead_us_per_request": 0.0,
+      "overhead_us_per_span": 0.0
+    },
+    {
+      "config": "SDK disabled (no API key)",
+      "n": 20000,
+      "mean_us": 20.77,
+      "p50_us": 23.2,
+      "p99_us": 46.4,
+      "max_us": 431.6,
+      "overhead_us_per_request": 20.07,
+      "overhead_us_per_span": 6.69
+    },
+    {
+      "config": "SDK enabled, in-memory transport",
+      "n": 20000,
+      "mean_us": 163.43,
+      "p50_us": 157.3,
+      "p99_us": 364.9,
+      "max_us": 32435.5,
+      "overhead_us_per_request": 162.73,
+      "overhead_us_per_span": 54.24
+    },
+    {
+      "config": "SDK enabled, server unreachable",
+      "n": 20000,
+      "mean_us": 160.61,
+      "p50_us": 155.3,
+      "p99_us": 385.9,
+      "max_us": 51034.2,
+      "overhead_us_per_request": 159.91,
+      "overhead_us_per_span": 53.3
+    }
+  ],
+  "markdown": "| Configuration | mean / request | p50 | p99 | overhead / span |\n|---|---:|---:|---:|---:|\n| baseline (no SDK) | 0.7 \u00b5s | 0.7 \u00b5s | 1.6 \u00b5s | 0.0 \u00b5s |\n| SDK disabled (no API key) | 20.77 \u00b5s | 23.2 \u00b5s | 46.4 \u00b5s | 6.69 \u00b5s |\n| SDK enabled, in-memory transport | 163.43 \u00b5s | 157.3 \u00b5s | 364.9 \u00b5s | 54.24 \u00b5s |\n| SDK enabled, server unreachable | 160.61 \u00b5s | 155.3 \u00b5s | 385.9 \u00b5s | 53.3 \u00b5s |"
+}

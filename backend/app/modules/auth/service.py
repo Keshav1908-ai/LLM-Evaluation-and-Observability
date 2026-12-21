@@ -131,7 +131,11 @@ class AuthService:
 
     async def change_password(self, user: User, current: str, new: str, keep_session: UserSession | None) -> None:
         if not verify_password(current, user.password_hash):
-            raise AuthenticationError("Current password is incorrect", code="invalid_credentials")
+            # 422 with a field error, not 401: the caller is authenticated and must stay signed in.
+            raise ValidationAppError(
+                "Current password is incorrect", code="invalid_current_password",
+                details=[{"loc": ["body", "current_password"], "msg": "Current password is incorrect", "type": "value_error"}],
+            )
         user.password_hash = hash_password(new)
         q = update(UserSession).where(UserSession.user_id == user.id, UserSession.revoked_at.is_(None))
         if keep_session is not None:

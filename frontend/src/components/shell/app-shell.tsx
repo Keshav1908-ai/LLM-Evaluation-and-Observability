@@ -1,5 +1,6 @@
 "use client";
 
+import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Command } from "cmdk";
 import {
@@ -10,6 +11,7 @@ import {
   CornerDownLeft,
   FolderPlus,
   LogOut,
+  Menu as MenuIcon,
   Monitor,
   Moon,
   PanelLeftClose,
@@ -32,7 +34,7 @@ import { Kbd, Popover, PopoverContent, PopoverTrigger, Tip } from "@/components/
 import { get, post } from "@/lib/api/client";
 import type { NotificationItem, SearchResults } from "@/lib/api/types";
 import { ago } from "@/lib/format";
-import { cn } from "@/lib/utils";
+import { cn, envColor } from "@/lib/utils";
 import { useLocalStorage } from "@/lib/use-local-storage";
 import { RANGES, type RangeValue, useWorkspace } from "@/lib/workspace";
 
@@ -55,6 +57,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [sidebar, setSidebar] = useLocalStorage("llminsight.sidebar", "open");
   const collapsed = sidebar === "collapsed";
   const [paletteOpen, setPaletteOpen] = React.useState(false);
+  const [drawerOpen, setDrawerOpen] = React.useState(false);
   const [crumb, setCrumb] = React.useState<React.ReactNode>(null);
 
   const toggleSidebar = React.useCallback(() => setSidebar(collapsed ? "open" : "collapsed"), [collapsed, setSidebar]);
@@ -87,11 +90,28 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         Skip to content
       </a>
       <div className="flex h-dvh overflow-hidden">
-        <Sidebar collapsed={collapsed} pathname={pathname} />
+        <Sidebar collapsed={collapsed} pathname={pathname} className="hidden md:flex" />
+        <DialogPrimitive.Root open={drawerOpen} onOpenChange={setDrawerOpen}>
+          <DialogPrimitive.Portal>
+            <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-black/50 md:hidden" />
+            <DialogPrimitive.Content className="fixed inset-y-0 left-0 z-50 flex outline-none md:hidden" aria-describedby={undefined}>
+              <DialogPrimitive.Title className="sr-only">Navigation</DialogPrimitive.Title>
+              <Sidebar
+                collapsed={false}
+                pathname={pathname}
+                className="flex shadow-[var(--shadow-pop)]"
+                onNavigate={() => setDrawerOpen(false)}
+              />
+            </DialogPrimitive.Content>
+          </DialogPrimitive.Portal>
+        </DialogPrimitive.Root>
         <div className="flex min-w-0 flex-1 flex-col">
           <header className="flex h-12 shrink-0 items-center gap-2 border-b border-line bg-bg px-3">
+            <Button variant="ghost" size="icon-sm" className="md:hidden" onClick={() => setDrawerOpen(true)} aria-label="Open navigation">
+              <MenuIcon />
+            </Button>
             <Tip content={`${collapsed ? "Expand" : "Collapse"} sidebar (Ctrl+\\)`}>
-              <Button variant="ghost" size="icon-sm" onClick={toggleSidebar} aria-label="Toggle sidebar">
+              <Button variant="ghost" size="icon-sm" className="hidden md:inline-flex" onClick={toggleSidebar} aria-label="Toggle sidebar">
                 {collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
               </Button>
             </Tip>
@@ -158,12 +178,13 @@ function Breadcrumb({ pathname, crumb }: { pathname: string; crumb: React.ReactN
   );
 }
 
-function Sidebar({ collapsed, pathname }: { collapsed: boolean; pathname: string }) {
+function Sidebar({ collapsed, pathname, className, onNavigate }: { collapsed: boolean; pathname: string; className?: string; onNavigate?: () => void }) {
   const isActive = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
   return (
     <aside
-      className={cn("hidden shrink-0 flex-col border-r border-line bg-panel transition-[width] duration-200 md:flex", collapsed ? "w-[52px]" : "w-[232px]")}
+      className={cn("shrink-0 flex-col border-r border-line bg-panel transition-[width] duration-200", collapsed ? "w-[52px]" : "w-[232px]", className)}
       aria-label="Primary"
+      onClick={onNavigate ? (e) => (e.target as HTMLElement).closest("a") && onNavigate() : undefined}
     >
       <div className="flex h-12 items-center gap-2 border-b border-line px-3">
         <Link href="/overview" className="flex items-center gap-2" aria-label="LLMInsight home">
@@ -283,7 +304,7 @@ function EnvironmentSwitcher() {
           value: e.name,
           label: (
             <span className="flex items-center gap-2">
-              <span className="size-2 rounded-full" style={{ background: e.color }} aria-hidden />
+              <span className="size-2 rounded-full" style={{ background: envColor(e.color) }} aria-hidden />
               {e.name}
             </span>
           ),

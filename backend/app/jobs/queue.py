@@ -127,15 +127,24 @@ class InlineQueue(JobQueue):
             self._scheduler = asyncio.create_task(self._periodic())
 
     async def _periodic(self) -> None:
-        from app.jobs.tasks import sweep_all_alerts
+        from app.jobs.tasks import sweep_all_alerts, sweep_retention
 
-        interval = get_settings().alert_sweep_interval_seconds
+        s = get_settings()
+        interval, retention_every = s.alert_sweep_interval_seconds, s.retention_sweep_interval_seconds
+        since_retention = 0.0
         while True:
             await asyncio.sleep(interval)
             try:
                 await sweep_all_alerts()
             except Exception:  # noqa: BLE001
                 logger.exception("alert sweep failed")
+            since_retention += interval
+            if since_retention >= retention_every:
+                since_retention = 0.0
+                try:
+                    await sweep_retention()
+                except Exception:  # noqa: BLE001
+                    logger.exception("retention sweep failed")
 
     async def drain(self, timeout: float = 60) -> None:
         """Wait for all in-flight jobs (tests)."""

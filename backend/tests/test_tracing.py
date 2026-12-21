@@ -188,3 +188,35 @@ async def test_versioned_pricing_applies_by_effective_date(api: ApiClient) -> No
     new = (await api.get("/api/v1/traces/price-new")).json()["estimated_cost"]
     assert abs(old - 0.0075) < 1e-9
     assert abs(new - 1500 * 100 / 1e6) < 1e-9
+
+
+async def test_retention_sweep_deletes_only_expired_traces(api: ApiClient) -> None:
+    from app.jobs.tasks import sweep_retention
+
+    now = datetime.now(UTC)
+    for tid, age_days in (("old-1", 45), ("new-1", 1)):
+        start = now - timedelta(days=age_days)
+        trace = {"trace_id": tid, "name": "t", "spans": [{"span_id": "s", "name": "s", "type": "custom",
+                 "start_time": start.isoformat(), "end_time": (start + timedelta(seconds=1)).isoformat()}]}
+        assert (await api.post("/api/v1/traces", json=trace)).status_code in (200, 202)
+    settings = (await api.get(f"/api/v1/projects/{api.project_id}/settings")).json()
+    settings["retention_days"] = 30
+    assert (await api.put(f"/api/v1/projects/{api.project_id}/settings", json=settings)).status_code == 200
+
+    assert await sweep_retention() == 1
+    assert (await api.get("/api/v1/traces/old-1")).status_code == 404
+    assert (await api.get("/api/v1/traces/new-1")).status_code == 200
+    logs = (await api.get(f"/api/v1/organizations/{api.org_id}/audit-logs", params={"action": "project.retention_run"})).json()
+    assert logs["total"] == 1 and logs["items"][0]["actor_type"] == "system"
+
+
+async def test_batch_size_and_body_size_are_bounded(api: ApiClient) -> None:
+    traces = [{"trace_id": f"b-{i}", "name": "t", "spans": []} for i in range(501)]
+    r = await api.post("/api/v1/traces/batch", json={"traces": traces})
+    assert r.status_code == 422
+
+    from app.core.config import get_settings
+
+    limit = get_settings().max_request_body_bytes
+    r = await api.post("/api/v1/traces", content=b"{" + b" " * (limit + 1) + b"}", headers={"Content-Type": "application/json"})
+    assert r.status_code == 413 and r.json()["error"]["code"] == "payload_too_large"

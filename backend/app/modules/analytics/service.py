@@ -91,19 +91,40 @@ class AnalyticsService:
     # ------------------------------------------------------------------ overview
 
     async def totals(self, s: Scope) -> dict[str, Any]:
-        q = self._trace_scope(
-            select(
-                func.count(Trace.id),
-                func.sum(case((Trace.status == "error", 1), else_=0)),
-                func.avg(Trace.duration_ms),
-                func.sum(Trace.input_tokens),
-                func.sum(Trace.output_tokens),
-                func.sum(Trace.estimated_cost),
-                func.count(func.distinct(Trace.session_id)),
-            ),
-            s,
-        )
-        total, errors, avg_lat, tin, tout, cost, sessions = (await self.db.execute(q)).one()
+        """Window totals in a single scan: counts, tokens, cost, sessions, demo share and latency percentiles."""
+        ps = (0.5, 0.9, 0.95, 0.99)
+        if self.is_pg:
+            q = self._trace_scope(
+                select(
+                    func.count(Trace.id),
+                    func.sum(case((Trace.status == "error", 1), else_=0)),
+                    func.avg(Trace.duration_ms),
+                    func.sum(Trace.input_tokens),
+                    func.sum(Trace.output_tokens),
+                    func.sum(Trace.estimated_cost),
+                    func.count(func.distinct(Trace.session_id)),
+                    func.sum(case((Trace.is_demo.is_(True), 1), else_=0)),
+                    *[func.percentile_cont(p).within_group(Trace.duration_ms.asc()) for p in ps],
+                ),
+                s,
+            )
+            total, errors, avg_lat, tin, tout, cost, sessions, demo, *pcts = (await self.db.execute(q)).one()
+            pct_vals = [round(float(v), 1) if v is not None else None for v in pcts]
+        else:
+            # SQLite: one pass over the window's rows; aggregates and exact percentiles computed in Python.
+            rows = (await self.db.execute(self._trace_scope(
+                select(Trace.status, Trace.duration_ms, Trace.input_tokens, Trace.output_tokens, Trace.estimated_cost, Trace.session_id, Trace.is_demo), s,
+            ))).all()
+            total = len(rows)
+            errors = sum(1 for r in rows if r[0] == "error")
+            durations = sorted(float(r[1]) for r in rows if r[1] is not None)
+            avg_lat = sum(durations) / len(durations) if durations else None
+            tin = sum(r[2] or 0 for r in rows)
+            tout = sum(r[3] or 0 for r in rows)
+            cost = sum(float(r[4] or 0) for r in rows)
+            sessions = len({r[5] for r in rows if r[5] is not None})
+            demo = sum(1 for r in rows if r[6])
+            pct_vals = [round(percentile(durations, p, presorted=True), 1) if durations else None for p in ps]  # type: ignore[arg-type]
         total = total or 0
         errors = errors or 0
         return {
@@ -112,12 +133,13 @@ class AnalyticsService:
             "failed": errors,
             "error_rate": round(errors / total, 4) if total else 0.0,
             "avg_latency_ms": round(float(avg_lat), 1) if avg_lat is not None else None,
-            **{f"latency_{k}_ms": v for k, v in (await self._percentiles(s)).items()},
+            **{f"latency_p{int(p * 100)}_ms": v for p, v in zip(ps, pct_vals, strict=True)},
             "input_tokens": int(tin or 0),
             "output_tokens": int(tout or 0),
             "total_tokens": int((tin or 0) + (tout or 0)),
             "estimated_cost": round(float(cost or 0), 6),
             "sessions": sessions or 0,
+            "demo_traces": int(demo or 0),
         }
 
     async def quality_pass_rate(self, s: Scope) -> dict[str, Any]:
@@ -160,12 +182,10 @@ class AnalyticsService:
         open_alerts = await self.db.scalar(
             select(func.count(AlertEvent.id)).where(AlertEvent.project_id == s.project_id, AlertEvent.status != "resolved")
         )
-        demo_count = await self.db.scalar(self._trace_scope(select(func.count(Trace.id)), s).where(Trace.is_demo.is_(True)))
         return {
             **current,
             **await self.quality_pass_rate(s),
             "open_alerts": open_alerts or 0,
-            "demo_traces": demo_count or 0,
             "deltas": {k: delta(k) for k in ("requests", "error_rate", "avg_latency_ms", "latency_p95_ms", "total_tokens", "estimated_cost")},
             "cost_is_estimate": True,
         }
@@ -282,6 +302,8 @@ class AnalyticsService:
 
     async def models(self, s: Scope) -> list[dict[str, Any]]:
         """Per-model operational health from LLM spans."""
+        if self.is_pg:
+            return await self._models_pg(s)
         q = self._span_scope(
             select(Span.provider, Span.model_identifier, Span.duration_ms, Span.time_to_first_token_ms, Span.status,
                    Span.input_tokens, Span.output_tokens, Span.estimated_cost),
@@ -310,7 +332,46 @@ class AnalyticsService:
             })
         return sorted(out, key=lambda r: -r["requests"])
 
+    async def _models_pg(self, s: Scope) -> list[dict[str, Any]]:
+        q = self._span_scope(
+            select(
+                Span.provider, Span.model_identifier, func.count(Span.id),
+                func.sum(case((Span.status == "error", 1), else_=0)),
+                func.percentile_cont(0.5).within_group(Span.duration_ms.asc()),
+                func.percentile_cont(0.95).within_group(Span.duration_ms.asc()),
+                func.percentile_cont(0.5).within_group(Span.time_to_first_token_ms.asc()),
+                func.sum(Span.input_tokens), func.sum(Span.output_tokens), func.sum(Span.estimated_cost), func.sum(Span.duration_ms),
+            ),
+            s,
+        ).where(Span.model_identifier.is_not(None)).group_by(Span.provider, Span.model_identifier)
+        rows = (await self.db.execute(q)).all()
+        total = sum(r[2] for r in rows) or 1
+        out = []
+        for provider, model, n, errs, p50, p95, ttft, tin, tout, cost, dur_sum in rows:
+            cost = float(cost or 0)
+            gen_seconds = float(dur_sum or 0) / 1000
+            out.append({
+                "provider": provider or "unknown", "model": model, "requests": n, "share": round(n / total, 4),
+                "error_rate": round((errs or 0) / n, 4), "latency_p50_ms": _r(p50), "latency_p95_ms": _r(p95), "ttft_p50_ms": _r(ttft),
+                "input_tokens": int(tin or 0), "output_tokens": int(tout or 0),
+                "tokens_per_second": round(int(tout or 0) / gen_seconds, 1) if gen_seconds else None, "cost": round(cost, 6),
+                "cost_per_request": round(cost / n, 8) if n else None, "health": "degraded" if (errs or 0) / n > 0.05 else "healthy",
+            })
+        return sorted(out, key=lambda r: -r["requests"])
+
     async def slow_spans(self, s: Scope, limit: int = 15) -> list[dict[str, Any]]:
+        if self.is_pg:
+            p95 = func.percentile_cont(0.95).within_group(Span.duration_ms.asc())
+            q = self._span_scope(
+                select(Span.name, Span.type, func.count(Span.id), func.avg(Span.duration_ms), p95, func.sum(Span.duration_ms),
+                       func.sum(Span.estimated_cost), func.sum(case((Span.status == "error", 1), else_=0))),
+                s,
+            ).where(Span.duration_ms.is_not(None)).group_by(Span.name, Span.type).order_by(p95.desc()).limit(limit)
+            return [
+                {"name": name, "type": typ, "count": n, "avg_ms": round(float(avg), 1), "p95_ms": _r(p), "total_ms": round(float(tot)),
+                 "total_cost": round(float(cost or 0), 6), "error_rate": round((errs or 0) / n, 4)}
+                for name, typ, n, avg, p, tot, cost, errs in (await self.db.execute(q)).all()
+            ]
         q = self._span_scope(select(Span.name, Span.type, Span.duration_ms, Span.estimated_cost, Span.status), s).where(Span.duration_ms.is_not(None))
         grouped: dict[tuple[str, str], list[Any]] = defaultdict(list)
         for name, typ, dur, cost, status in (await self.db.execute(q)).all():

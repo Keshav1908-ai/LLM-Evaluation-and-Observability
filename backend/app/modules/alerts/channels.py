@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import abc
+import asyncio
+import ipaddress
 import logging
+import socket
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.permissions import ORG_ADMIN_ROLES
 from app.models import AlertEvent, AlertRule, Notification, OrganizationMember, Project, ProjectMember
 
@@ -52,6 +57,27 @@ class InAppChannel(AlertChannel):
         return {"channel": self.name, "recipients": len(users)}
 
 
+class UnsafeDestinationError(Exception):
+    pass
+
+
+async def check_webhook_destination(url: str) -> None:
+    """Refuse webhook targets that resolve to private, loopback, link-local or reserved addresses (SSRF guard)."""
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise UnsafeDestinationError("webhook URL must be http(s) with a host")
+    if get_settings().webhook_allow_private_networks:
+        return
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(parts.hostname, parts.port or (443 if parts.scheme == "https" else 80), type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise UnsafeDestinationError("webhook host does not resolve") from exc
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
+            raise UnsafeDestinationError("webhook host resolves to a non-public address")
+
+
 class WebhookChannel(AlertChannel):
     name = "webhook"
 
@@ -67,7 +93,13 @@ class WebhookChannel(AlertChannel):
                       "message": event.message, "triggered_at": event.triggered_at.isoformat()},
         }
         try:
-            async with httpx.AsyncClient(timeout=5, transport=self.transport) as client:
+            if self.transport is None:  # injected transports are test doubles
+                await check_webhook_destination(self.url)
+        except UnsafeDestinationError as exc:
+            logger.warning("webhook destination refused", extra={"reason": str(exc)})
+            return {"channel": self.name, "error": "unsafe_destination", "detail": str(exc)}
+        try:
+            async with httpx.AsyncClient(timeout=5, transport=self.transport, follow_redirects=False) as client:
                 resp = await client.post(self.url, json=payload)
             return {"channel": self.name, "status_code": resp.status_code}
         except httpx.HTTPError as exc:

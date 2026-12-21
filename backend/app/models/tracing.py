@@ -32,7 +32,12 @@ class Trace(UUIDPk, Base):
     __tablename__ = "traces"
     __table_args__ = (
         UniqueConstraint("project_id", "trace_identifier", name="uq_trace_identifier"),
-        Index("ix_traces_project_start", "project_id", "start_time"),
+        # Covering index for time-window analytics and the default trace list (newest first): the leading
+        # (project_id, start_time) serves range scans; the remaining columns let aggregate queries skip the table.
+        Index(
+            "ix_traces_analytics", "project_id", "start_time", "status", "duration_ms", "environment", "primary_model",
+            "primary_provider", "input_tokens", "output_tokens", "estimated_cost", "session_id", "is_demo",
+        ),
         Index("ix_traces_project_status_start", "project_id", "status", "start_time"),
         Index("ix_traces_project_env_start", "project_id", "environment", "start_time"),
         Index("ix_traces_project_model", "project_id", "primary_model"),
@@ -76,7 +81,12 @@ class Span(UUIDPk, Base):
     __table_args__ = (
         UniqueConstraint("trace_id", "span_identifier", name="uq_span_identifier"),
         Index("ix_spans_trace", "trace_id"),
-        Index("ix_spans_project_start", "project_id", "start_time"),
+        # Covering index for span analytics (model health, slow spans): range scans never touch the
+        # payload-heavy table rows.
+        Index(
+            "ix_spans_analytics", "project_id", "start_time", "type", "name", "duration_ms", "status", "model_identifier", "provider",
+            "time_to_first_token_ms", "input_tokens", "output_tokens", "estimated_cost",
+        ),
         Index("ix_spans_project_model_start", "project_id", "model_identifier", "start_time"),
         Index("ix_spans_project_type", "project_id", "type"),
     )

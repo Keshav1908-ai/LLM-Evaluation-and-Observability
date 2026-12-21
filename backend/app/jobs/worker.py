@@ -32,9 +32,18 @@ async def sweep_alerts(ctx: dict[str, Any]) -> None:
     await sweep_all_alerts()
 
 
+async def sweep_retention(ctx: dict[str, Any]) -> None:
+    from app.jobs.tasks import sweep_retention as run
+
+    await run()
+
+
 class WorkerSettings:
     functions = [run_job]
-    cron_jobs = [cron(sweep_alerts, second={0}, run_at_startup=False)]
+    cron_jobs = [
+        cron(sweep_alerts, second={0}, run_at_startup=False),
+        cron(sweep_retention, minute={17}, second={0}, run_at_startup=False),  # hourly
+    ]
     on_startup = startup
     redis_settings = RedisSettings.from_dsn(get_settings().redis_url or "redis://localhost:6379/0")
     max_jobs = 10

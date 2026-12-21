@@ -3,8 +3,9 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 ProjectRoleLiteral = Literal["owner", "developer", "viewer"]
 
@@ -79,7 +80,18 @@ class RedactionPolicy(BaseModel):
 class NotificationSettings(BaseModel):
     in_app: bool = True
     webhook_url: str | None = Field(default=None, max_length=500)
-    email_recipients: list[EmailStr] = []
+    email_recipients: list[EmailStr] = Field(default=[], max_length=20)
+
+    @field_validator("webhook_url")
+    @classmethod
+    def _http_url(cls, v: str | None) -> str | None:
+        if v is None or not v.strip():
+            return None
+        v = v.strip()
+        parts = urlsplit(v)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError("Must be an http:// or https:// URL")
+        return v
 
 
 class ProjectSettings(BaseModel):

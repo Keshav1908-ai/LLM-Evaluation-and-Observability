@@ -93,7 +93,7 @@ function ChangePassword() {
       toast.success("Password changed. Other sessions were signed out.");
       form.reset();
     } catch (e) {
-      if (e instanceof ApiError && e.status === 400) form.setError("current_password", { message: e.message });
+      if (e instanceof ApiError && e.fieldErrors.current_password) form.setError("current_password", { message: e.fieldErrors.current_password });
       else if (e instanceof ApiError && e.fieldErrors.new_password) form.setError("new_password", { message: e.fieldErrors.new_password });
       else toastError(e);
     }
