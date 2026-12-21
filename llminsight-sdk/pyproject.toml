@@ -1,0 +1,41 @@
+[build-system]
+requires = ["hatchling>=1.21"]
+build-backend = "hatchling.build"
+
+[project]
+name = "llminsight-sdk"
+version = "0.1.0"
+description = "Python SDK for LLMInsight: trace LLM applications (spans, tokens, latency, cost) without blocking them."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = ["httpx>=0.25"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Framework :: AsyncIO",
+    "Topic :: System :: Monitoring",
+]
+
+[project.optional-dependencies]
+openai = ["openai>=1.30"]
+anthropic = ["anthropic>=0.30"]
+langchain = ["langchain-core>=0.2"]
+fastapi = ["starlette>=0.37"]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.6", "langchain-core>=0.2", "starlette>=0.37"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/llminsight"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+markers = ["live: needs a running LLMInsight backend (LLMINSIGHT_HOST / LLMINSIGHT_API_KEY)"]
+
+[tool.ruff]
+line-length = 130
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E501", "UP007", "UP045"]

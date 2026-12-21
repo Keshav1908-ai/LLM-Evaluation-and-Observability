@@ -1,0 +1,52 @@
+# Secrets & local config
+.env
+.env.*
+!.env.example
+*.pem
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Local databases
+*.db
+*.db-shm
+*.db-wal
+*.sqlite3
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+next-env.d.ts
+.pnpm-store/
+
+# Test artefacts
+frontend/test-results/
+frontend/playwright-report/
+frontend/blob-report/
+benchmarks/results/raw/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Tooling runtimes not part of this project
+.github/modernize/
+
+# Monaco copied from node_modules by scripts/sync-monaco.mjs
+frontend/public/monaco/
