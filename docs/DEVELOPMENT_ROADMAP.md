@@ -160,7 +160,8 @@ This phase closed every gap the phase-8 build listed as "Next":
 - **TypeScript SDK** (`llminsight-sdk-js/`), for Node.js 18+ with no runtime dependencies.
   - `observe` covers sync, async and generator functions. `trace` / `span`, `AsyncLocalStorage` context, deterministic sampling, redaction hook and batched retrying delivery are included.
   - It wraps OpenAI and Anthropic clients, streaming included.
-- **Benchmarks re-measured** after the analytics indexes ([benchmarks/README.md](../benchmarks/README.md)). The README and the frontend README were rewritten.
+- **SQLite analytics fix.** `slow_spans` and per-model health aggregate in SQL and fetch only the sorted values needed for exact percentiles: about 3× faster per request. Benchmarks were re-measured ([benchmarks/README.md](../benchmarks/README.md)): latency analytics p50 under concurrency 8 went from 45.5 s to 15.1 s.
+- **Docs**: the root README, the frontend README and the benchmarks README were rewritten.
 
 *Checked by:* `test_operations.py` (mail, rotation, retention, redaction timeouts, OTLP protobuf/gzip/bomb), the TypeScript SDK suite (unit tests plus a live test against a running API, also in the CI e2e job), and the existing suites.
 
