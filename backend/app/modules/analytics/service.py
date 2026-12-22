@@ -304,33 +304,43 @@ class AnalyticsService:
         """Per-model operational health from LLM spans."""
         if self.is_pg:
             return await self._models_pg(s)
-        q = self._span_scope(
-            select(Span.provider, Span.model_identifier, Span.duration_ms, Span.time_to_first_token_ms, Span.status,
-                   Span.input_tokens, Span.output_tokens, Span.estimated_cost),
+        # SQLite: aggregates in SQL; exact percentiles from narrow, pre-sorted value columns (no wide row fetch).
+        provider = func.coalesce(Span.provider, "unknown")
+        agg = self._span_scope(
+            select(provider, Span.model_identifier, func.count(Span.id), func.sum(case((Span.status == "error", 1), else_=0)),
+                   func.sum(Span.input_tokens), func.sum(Span.output_tokens), func.sum(Span.estimated_cost), func.sum(Span.duration_ms)),
             s,
-        ).where(Span.model_identifier.is_not(None))
-        grouped: dict[tuple[str, str], list[Any]] = defaultdict(list)
-        for row in (await self.db.execute(q)).all():
-            grouped[(row[0] or "unknown", row[1])].append(row)
-        total = sum(len(v) for v in grouped.values()) or 1
+        ).where(Span.model_identifier.is_not(None)).group_by(provider, Span.model_identifier)
+        lat = await self._sorted_values(s, (provider, Span.model_identifier), Span.duration_ms, Span.model_identifier.is_not(None))
+        ttft = await self._sorted_values(s, (provider, Span.model_identifier), Span.time_to_first_token_ms, Span.model_identifier.is_not(None))
+        rows = (await self.db.execute(agg)).all()
+        total = sum(r[2] for r in rows) or 1
         out = []
-        for (provider, model), rows in grouped.items():
-            lat = [float(r[2]) for r in rows if r[2] is not None]
-            ttft = [float(r[3]) for r in rows if r[3] is not None]
-            errs = sum(1 for r in rows if r[4] == "error")
-            tin = sum(r[5] or 0 for r in rows)
-            tout = sum(r[6] or 0 for r in rows)
-            cost = sum(float(r[7] or 0) for r in rows)
-            gen_seconds = sum(lat) / 1000
+        for prov, model, n, errs, tin, tout, cost, dur_sum in rows:
+            errs, cost = errs or 0, float(cost or 0)
+            gen_seconds = float(dur_sum or 0) / 1000
+            key = (prov, model)
             out.append({
-                "provider": provider, "model": model, "requests": len(rows), "share": round(len(rows) / total, 4),
-                "error_rate": round(errs / len(rows), 4), "latency_p50_ms": _r(percentile(lat, 0.5)), "latency_p95_ms": _r(percentile(lat, 0.95)),
-                "ttft_p50_ms": _r(percentile(ttft, 0.5)), "input_tokens": tin, "output_tokens": tout,
-                "tokens_per_second": round(tout / gen_seconds, 1) if gen_seconds else None, "cost": round(cost, 6),
-                "cost_per_request": round(cost / len(rows), 8) if rows else None,
-                "health": "degraded" if errs / len(rows) > 0.05 else "healthy",
+                "provider": prov, "model": model, "requests": n, "share": round(n / total, 4),
+                "error_rate": round(errs / n, 4),
+                "latency_p50_ms": _r(percentile(lat.get(key, []), 0.5, presorted=True)),
+                "latency_p95_ms": _r(percentile(lat.get(key, []), 0.95, presorted=True)),
+                "ttft_p50_ms": _r(percentile(ttft.get(key, []), 0.5, presorted=True)),
+                "input_tokens": int(tin or 0), "output_tokens": int(tout or 0),
+                "tokens_per_second": round(int(tout or 0) / gen_seconds, 1) if gen_seconds else None, "cost": round(cost, 6),
+                "cost_per_request": round(cost / n, 8) if n else None,
+                "health": "degraded" if errs / n > 0.05 else "healthy",
             })
         return sorted(out, key=lambda r: -r["requests"])
+
+    async def _sorted_values(self, s: Scope, keys: tuple[Any, ...], col: Any, *where: Any) -> dict[tuple[Any, ...], list[float]]:
+        """{group key: ascending non-null values of col} — one narrow, index-friendly scan for exact percentiles on SQLite."""
+        q = self._span_scope(select(*keys, col), s).where(col.is_not(None), *where).order_by(*keys, col)
+        out: dict[tuple[Any, ...], list[float]] = defaultdict(list)
+        n = len(keys)
+        for row in (await self.db.execute(q)).all():
+            out[tuple(row[:n])].append(float(row[n]))
+        return out
 
     async def _models_pg(self, s: Scope) -> list[dict[str, Any]]:
         q = self._span_scope(
@@ -372,18 +382,18 @@ class AnalyticsService:
                  "total_cost": round(float(cost or 0), 6), "error_rate": round((errs or 0) / n, 4)}
                 for name, typ, n, avg, p, tot, cost, errs in (await self.db.execute(q)).all()
             ]
-        q = self._span_scope(select(Span.name, Span.type, Span.duration_ms, Span.estimated_cost, Span.status), s).where(Span.duration_ms.is_not(None))
-        grouped: dict[tuple[str, str], list[Any]] = defaultdict(list)
-        for name, typ, dur, cost, status in (await self.db.execute(q)).all():
-            grouped[(name, typ)].append((float(dur), float(cost or 0), status))
-        out = []
-        for (name, typ), rows in grouped.items():
-            durs = [r[0] for r in rows]
-            out.append({
-                "name": name, "type": typ, "count": len(rows), "avg_ms": round(sum(durs) / len(durs), 1), "p95_ms": _r(percentile(durs, 0.95)),
-                "total_ms": round(sum(durs)), "total_cost": round(sum(r[1] for r in rows), 6),
-                "error_rate": round(sum(1 for r in rows if r[2] == "error") / len(rows), 4),
-            })
+        agg = self._span_scope(
+            select(Span.name, Span.type, func.count(Span.id), func.avg(Span.duration_ms), func.sum(Span.duration_ms),
+                   func.sum(Span.estimated_cost), func.sum(case((Span.status == "error", 1), else_=0))),
+            s,
+        ).where(Span.duration_ms.is_not(None)).group_by(Span.name, Span.type)
+        durs = await self._sorted_values(s, (Span.name, Span.type), Span.duration_ms)
+        out = [
+            {"name": name, "type": typ, "count": n, "avg_ms": round(float(avg), 1),
+             "p95_ms": _r(percentile(durs.get((name, typ), []), 0.95, presorted=True)), "total_ms": round(float(tot)),
+             "total_cost": round(float(cost or 0), 6), "error_rate": round((errs or 0) / n, 4)}
+            for name, typ, n, avg, tot, cost, errs in (await self.db.execute(agg)).all()
+        ]
         return sorted(out, key=lambda r: -(r["p95_ms"] or 0))[:limit]
 
     async def quality_series(self, s: Scope) -> dict[str, Any]:
