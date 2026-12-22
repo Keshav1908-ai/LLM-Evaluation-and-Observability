@@ -46,8 +46,15 @@ function DataForm({ initial }: { initial: ProjectSettings }) {
   const dirty = JSON.stringify({ ...s, redaction: { ...red, redact_keys: parseKeys(keysText) } }) !== JSON.stringify(initial);
 
   const retention = useMutation({
-    mutationFn: () => post<{ deleted_traces: number; cutoff: string }>(`/projects/${project.id}/retention/run`),
-    onSuccess: (r) => toast.success(`Deleted ${r.deleted_traces.toLocaleString()} traces older than ${dateTime(r.cutoff)}`),
+    mutationFn: () =>
+      post<{ deleted_traces: number; cutoff: string; details?: { deleted_evaluation_runs?: number } }>(`/projects/${project.id}/retention/run`),
+    onSuccess: (r) => {
+      const runs = r.details?.deleted_evaluation_runs ?? 0;
+      toast.success(
+        `Deleted ${r.deleted_traces.toLocaleString()} traces older than ${dateTime(r.cutoff)}` +
+          (runs ? ` and ${runs.toLocaleString()} evaluation run${runs === 1 ? "" : "s"}` : ""),
+      );
+    },
     onError: (e) => toastError(e),
   });
 
@@ -55,6 +62,8 @@ function DataForm({ initial }: { initial: ProjectSettings }) {
     e.preventDefault();
     const errs: Record<string, string> = {};
     if (!(s.retention_days >= 1 && s.retention_days <= 3650)) errs.retention_days = "Between 1 and 3650 days";
+    const evalDays = s.evaluation_retention_days;
+    if (evalDays != null && !(evalDays >= 1 && evalDays <= 3650)) errs.evaluation_retention_days = "Between 1 and 3650 days";
     red.custom_patterns.forEach((p, i) => {
       if (!p.name.trim()) errs[`p${i}name`] = "Name required";
       try {
@@ -74,11 +83,26 @@ function DataForm({ initial }: { initial: ProjectSettings }) {
   return (
     <form className="space-y-4" onSubmit={submit} noValidate>
       <fieldset disabled={!manage} className="space-y-4">
-        <Section title="Retention" description="Traces and spans older than the window are deleted by the scheduled retention job (or right now with the button below). Evaluation results and datasets aren't affected.">
+        <Section title="Retention" description="Data older than these windows is deleted by the scheduled retention job (or right now with the button below). Datasets and prompts are never deleted by retention.">
           <div className="grid max-w-2xl gap-4 p-4">
             <div className="flex flex-wrap items-end gap-4">
               <Field label="Keep traces for (days)" error={errors.retention_days} className="w-48">
                 <Input type="number" min={1} max={3650} value={s.retention_days} onChange={(e) => setS({ ...s, retention_days: Number(e.target.value) })} />
+              </Field>
+              <Field
+                label="Keep evaluation runs for (days)"
+                hint="Empty keeps them forever. Baseline runs are always kept."
+                error={errors.evaluation_retention_days}
+                className="w-64"
+              >
+                <Input
+                  type="number"
+                  min={1}
+                  max={3650}
+                  placeholder="Forever"
+                  value={s.evaluation_retention_days ?? ""}
+                  onChange={(e) => setS({ ...s, evaluation_retention_days: e.target.value === "" ? null : Number(e.target.value) })}
+                />
               </Field>
               {manage && (
                 <Confirm
@@ -87,8 +111,13 @@ function DataForm({ initial }: { initial: ProjectSettings }) {
                       Apply retention now
                     </Button>
                   }
-                  title="Delete old traces now?"
-                  description={`Every trace in ${project.name} older than ${initial.retention_days} days is permanently deleted.`}
+                  title="Delete old data now?"
+                  description={
+                    `Every trace in ${project.name} older than ${initial.retention_days} days is permanently deleted` +
+                    (initial.evaluation_retention_days
+                      ? `, along with finished evaluation runs older than ${initial.evaluation_retention_days} days (except baselines).`
+                      : ".")
+                  }
                   confirmLabel="Delete old traces"
                   onConfirm={() => retention.mutateAsync().then(() => undefined)}
                 />
@@ -142,7 +171,7 @@ function DataForm({ initial }: { initial: ProjectSettings }) {
                   <Plus /> Add pattern
                 </Button>
               </div>
-              {red.custom_patterns.length === 0 && <p className="text-xs text-subtle">None. Add a regular expression for internal identifiers such as account numbers.</p>}
+              {red.custom_patterns.length === 0 && <p className="text-xs text-subtle">None. Add a regular expression for internal identifiers such as account numbers. Patterns that backtrack catastrophically are rejected, and any value a pattern cannot finish scanning within the time limit is withheld entirely.</p>}
               {red.custom_patterns.map((p, i) => (
                 <div key={i} className="grid items-start gap-2 sm:grid-cols-[10rem_1fr_auto]">
                   <Field label="Name" error={errors[`p${i}name`]}>

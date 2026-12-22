@@ -6,6 +6,7 @@ from fastapi import APIRouter, Response
 from sqlalchemy import select
 
 from app.core.audit import audit_from_ctx
+from app.core.config import get_settings as get_app_settings
 from app.core.deps import CurrentPrincipal, CurrentUser, DbSession, ProjectContext, resolve_project_context
 from app.core.errors import ConflictError, NotFoundError, ValidationAppError
 from app.core.permissions import Permission
@@ -15,6 +16,8 @@ from app.modules.projects.schemas import (
     ApiKeyCreate,
     ApiKeyCreated,
     ApiKeyOut,
+    ApiKeyRotate,
+    ApiKeyRotated,
     EnvironmentCreate,
     EnvironmentOut,
     ProjectCreate,
@@ -173,7 +176,7 @@ async def put_settings(project_id: uuid.UUID, body: ProjectSettings, principal: 
     ctx = await _ctx(db, principal, project_id, Permission.PROJECT_MANAGE)
     errors = validate_policy(body.redaction.model_dump())
     if errors:
-        raise ValidationAppError("Invalid redaction policy", details=errors)
+        raise ValidationAppError("Invalid redaction policy: " + "; ".join(errors), details=errors)
     ctx.project.settings = body.model_dump(mode="json")
     audit_from_ctx(db, ctx, "project.settings_update", "project", project_id)
     await db.commit()
@@ -183,10 +186,12 @@ async def put_settings(project_id: uuid.UUID, body: ProjectSettings, principal: 
 @router.post("/{project_id}/retention/run", response_model=RetentionRunOut)
 async def run_retention(project_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession) -> RetentionRunOut:
     ctx = await _ctx(db, principal, project_id, Permission.PROJECT_MANAGE)
-    deleted, cutoff = await ProjectService(db).apply_retention(ctx.project)
-    audit_from_ctx(db, ctx, "project.retention_run", "project", project_id, deleted=deleted)
+    svc = ProjectService(db)
+    deleted, cutoff = await svc.apply_retention(ctx.project)
+    deleted_runs = await svc.apply_evaluation_retention(ctx.project)
+    audit_from_ctx(db, ctx, "project.retention_run", "project", project_id, deleted=deleted, deleted_evaluation_runs=deleted_runs)
     await db.commit()
-    return RetentionRunOut(deleted_traces=deleted, cutoff=cutoff)
+    return RetentionRunOut(deleted_traces=deleted, cutoff=cutoff, details={"deleted_evaluation_runs": deleted_runs})
 
 
 # ---------------------------------------------------------------- api keys
@@ -210,3 +215,13 @@ async def create_api_key(project_id: uuid.UUID, body: ApiKeyCreate, principal: C
 async def revoke_api_key(project_id: uuid.UUID, key_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession) -> ApiKeyOut:
     ctx = await _ctx(db, principal, project_id, Permission.API_KEYS_MANAGE)
     return ApiKeyOut.model_validate(await ProjectService(db).revoke_api_key(ctx.project, principal.user_id, key_id))
+
+
+@router.post("/{project_id}/api-keys/{key_id}/rotate", response_model=ApiKeyRotated, status_code=201)
+async def rotate_api_key(
+    project_id: uuid.UUID, key_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession, body: ApiKeyRotate | None = None
+) -> ApiKeyRotated:
+    ctx = await _ctx(db, principal, project_id, Permission.API_KEYS_MANAGE)
+    grace = body.grace_hours if body and body.grace_hours is not None else get_app_settings().api_key_rotation_grace_hours_default
+    new, full, old = await ProjectService(db).rotate_api_key(ctx.project, principal.user_id, key_id, grace)
+    return ApiKeyRotated(**ApiKeyOut.model_validate(new).model_dump(), key=full, replaced=ApiKeyOut.model_validate(old))

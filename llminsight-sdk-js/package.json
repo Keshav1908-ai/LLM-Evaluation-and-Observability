@@ -1,0 +1,33 @@
+{
+  "name": "llminsight",
+  "version": "0.1.0",
+  "description": "TypeScript / Node.js SDK for LLMInsight: trace LLM applications with spans, sampling, redaction and non-blocking batched delivery.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18.17"
+  },
+  "sideEffects": false,
+  "scripts": {
+    "build": "node node_modules/typescript/bin/tsc -p tsconfig.build.json",
+    "typecheck": "node node_modules/typescript/bin/tsc -p tsconfig.json --noEmit",
+    "test": "node node_modules/typescript/bin/tsc -p tsconfig.json && node scripts/run-tests.mjs",
+    "test:live": "node node_modules/typescript/bin/tsc -p tsconfig.json && node scripts/run-tests.mjs --test-name-pattern=live"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0"
+  }
+}

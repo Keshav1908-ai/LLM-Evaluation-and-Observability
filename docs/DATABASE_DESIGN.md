@@ -150,6 +150,15 @@ alembic revision --autogenerate -m "describe change"
 
 ## Retention and deletion
 
-- `projects.settings.retention_days` (default 30) is enforced by an hourly sweep, `retention.sweep`, which deletes expired traces. Spans and notes cascade.
+An hourly sweep, `retention.sweep`, applies every retention policy:
+
+| Data | Window | Notes |
+|---|---|---|
+| Traces | `projects.settings.retention_days` (default 30) | Spans and notes cascade. |
+| Evaluation runs | `projects.settings.evaluation_retention_days` (unset = forever) | Only finished runs (`completed`, `failed`, `cancelled`). Results are deleted first, then the runs. Runs referenced as `baseline_run_id` by an experiment or another run are kept. |
+| Notifications | `NOTIFICATION_RETENTION_DAYS` (default 90, 0 = forever) | Platform-wide, by `created_at`. |
+| Audit logs | `AUDIT_LOG_RETENTION_DAYS` (default 365, 0 = forever) | Platform-wide, by `created_at`. |
+
+No schema change was needed: the project-level windows live in `projects.settings`, and the platform-wide windows are settings. API key rotation also reuses existing columns: the old key's `expires_at` is shortened to the grace window, or `revoked_at` is set.
 - Deleting a project, dataset, prompt or run cascades to everything it owns.
 - Synthetic demo data is marked `is_demo=true` on projects and traces and tagged `demo`. `python -m app.seed --reset` removes it.

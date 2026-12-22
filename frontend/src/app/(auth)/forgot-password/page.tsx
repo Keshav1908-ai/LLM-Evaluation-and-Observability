@@ -31,7 +31,7 @@ export default function ForgotPasswordPage() {
   return (
     <>
       <h1 className="text-xl font-semibold tracking-tight">Reset your password</h1>
-      <p className="mt-1 mb-6 text-sm text-muted">Enter your account email and we&apos;ll issue a single-use reset token.</p>
+      <p className="mt-1 mb-6 text-sm text-muted">Enter your account email and we&apos;ll send you a single-use reset link.</p>
       {result ? (
         <div className="space-y-4">
           <p className="rounded-md border border-line bg-panel px-3 py-2 text-sm">{result.message}</p>
@@ -60,7 +60,7 @@ export default function ForgotPasswordPage() {
             <Input type="email" autoComplete="email" autoFocus {...form.register("email")} />
           </Field>
           <Button type="submit" variant="primary" size="lg" className="w-full" loading={form.formState.isSubmitting}>
-            Send reset token
+            Send reset link
           </Button>
         </form>
       )}

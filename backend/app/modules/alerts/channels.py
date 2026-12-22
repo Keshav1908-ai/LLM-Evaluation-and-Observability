@@ -108,7 +108,7 @@ class WebhookChannel(AlertChannel):
 
 
 class EmailChannel(AlertChannel):
-    """Extension point. No SMTP transport ships with the MVP; deliveries are recorded as skipped."""
+    """Sends through the configured mailer (MAIL_BACKEND). With MAIL_BACKEND=disabled deliveries are recorded as skipped."""
 
     name = "email"
 
@@ -116,7 +116,15 @@ class EmailChannel(AlertChannel):
         self.recipients = recipients
 
     async def deliver(self, db: AsyncSession, project: Project, rule: AlertRule, event: AlertEvent) -> dict[str, Any]:
-        return {"channel": self.name, "skipped": "no SMTP transport configured", "recipients": len(self.recipients)}
+        from app.core.mailer import alert_mail, get_mailer
+
+        mail = alert_mail(self.recipients, project.name, rule.name, event.severity, event.message, f"/alerts?event={event.id}")
+        try:
+            result = await get_mailer().send(mail)
+        except Exception as exc:  # noqa: BLE001  (one failing channel must not block the others)
+            logger.warning("email alert delivery failed", extra={"error": exc.__class__.__name__})
+            return {"channel": self.name, "error": exc.__class__.__name__, "recipients": len(self.recipients)}
+        return {"channel": self.name, "recipients": len(self.recipients), **result.as_dict()}
 
 
 def channels_for(project: Project, rule: AlertRule) -> list[AlertChannel]:

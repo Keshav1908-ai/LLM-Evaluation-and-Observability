@@ -1,6 +1,6 @@
 # LLMInsight — Development roadmap
 
-LLMInsight was built in eight phases. Each phase had to leave the product runnable end to end: migrations applied, tests green, UI states (loading, empty, error) in place. Nothing was left stubbed for later. This file lists what each phase delivered, how it was checked, and what is deliberately out of scope or planned next.
+LLMInsight was built in nine phases. Each phase had to leave the product runnable end to end: migrations applied, tests green, UI states (loading, empty, error) in place. Nothing was left stubbed for later. This file lists what each phase delivered, how it was checked, and what is deliberately out of scope or planned next.
 
 Status legend: ✅ done · 🔜 planned · 💭 considered, not committed
 
@@ -91,7 +91,7 @@ Status legend: ✅ done · 🔜 planned · 💭 considered, not committed
   - **provider**: provider availability
   - **run results**: evaluation score, regression
 - Rule behaviour: cooldowns, auto-resolve, and an open → acknowledged → resolved lifecycle.
-- Delivery channels: in-app notifications and webhooks (with an SSRF guard). Email deliveries are recorded but not sent (no mail transport).
+- Delivery channels: in-app notifications and webhooks (with an SSRF guard). Email was added in phase 9.
 - Periodic jobs: alert sweep, retention sweep.
 
 *Checked by:* `test_analytics_alerts.py`.
@@ -136,19 +136,43 @@ Status legend: ✅ done · 🔜 planned · 💭 considered, not committed
   - an e2e job against a production build
 - Measured benchmarks (`benchmarks/`) and the documentation set in `docs/`.
 
-## Next 🔜
+## Phase 9 — Operations hardening ✅
 
-These are the gaps the current build knows about. Each is also listed in [SECURITY.md](SECURITY.md) or [benchmarks/README.md](../benchmarks/README.md) where relevant.
+This phase closed every gap the phase-8 build listed as "Next":
+
+- **Mail transport** (`core/mailer.py`):
+  - Backends: `console` (development), `smtp` (STARTTLS or implicit TLS), `disabled`, and `memory` for tests.
+  - Password-reset links and invitations are emailed (`/register?email=…` prefills the invited address), and the email alert channel really sends.
+  - Sends never block or fail the request.
+  - Production refuses the console backend.
+- **API key rotation**: `POST /projects/{id}/api-keys/{key_id}/rotate`.
+  - The replacement keeps the old key's name, scopes and lifetime.
+  - The old key keeps working for a configurable grace window, or is revoked immediately.
+  - Rotations are audit-logged. Settings → API keys has a Rotate dialog.
+- **Retention beyond traces**:
+  - per-project `evaluation_retention_days` (baseline runs are always kept)
+  - platform-wide `NOTIFICATION_RETENTION_DAYS` and `AUDIT_LOG_RETENTION_DAYS`
+  - all in the same scheduled sweep
+- **Regex time limits**: custom redaction patterns run on the `regex` engine with a per-string time budget.
+  - A value that times out is withheld entirely (fail closed).
+  - Catastrophic or empty-matching patterns are rejected when the policy is saved.
+- **OTLP protobuf**: the OTLP endpoint accepts `application/x-protobuf` as well as JSON, gzip or uncompressed, with bounded decompression. Verified with the official OpenTelemetry Python exporter.
+- **TypeScript SDK** (`llminsight-sdk-js/`), for Node.js 18+ with no runtime dependencies.
+  - `observe` covers sync, async and generator functions. `trace` / `span`, `AsyncLocalStorage` context, deterministic sampling, redaction hook and batched retrying delivery are included.
+  - It wraps OpenAI and Anthropic clients, streaming included.
+- **Benchmarks re-measured** after the analytics indexes ([benchmarks/README.md](../benchmarks/README.md)). The README and the frontend README were rewritten.
+
+*Checked by:* `test_operations.py` (mail, rotation, retention, redaction timeouts, OTLP protobuf/gzip/bomb), the TypeScript SDK suite (unit tests plus a live test against a running API, also in the CI e2e job), and the existing suites.
+
+## Next 🔜
 
 | Item | Why |
 |---|---|
-| Mail transport (SMTP / provider API) for invitations, password reset and email alerts | Nothing is sent today. Invitations are accepted when the invited email signs up, reset tokens are returned in the API response only in development (`EXPOSE_RESET_TOKENS`), and email alert deliveries are recorded as skipped. |
-| API key rotation (overlapping validity) | Keys can only be revoked and recreated |
-| Retention for evaluation results, notifications and audit logs | The retention sweep covers traces and spans only |
-| Columnar store or rollup tables for analytics at scale | Analytics reads raw span rows. On SQLite the latency and overview endpoints are the bottleneck under concurrent load (see benchmarks). PostgreSQL does the aggregation in SQL. |
-| OTLP protobuf | Only OTLP/HTTP JSON is accepted |
-| TypeScript SDK | The SDK is Python only. JS apps can use the OTLP endpoint. |
-| Regex timeouts for custom redaction patterns | Custom patterns run with Python `re`, with no time limit |
+| Rollup tables or a columnar store for analytics at scale | Analytics reads raw span rows. PostgreSQL aggregates in SQL; on SQLite, analytics stays the slowest endpoint group under concurrent load (see [benchmarks](../benchmarks/README.md)). |
+| Mail provider APIs, bounce handling and a retry queue | SMTP sends are fire-and-forget: a failure is logged, not retried |
+| Encryption key rotation for stored provider credentials | Changing `ENCRYPTION_KEY` requires re-entering provider keys |
+| Browser / edge runtime support in the TypeScript SDK | It relies on Node's `AsyncLocalStorage` and `crypto` |
+| LangChain.js and Vercel AI SDK integrations | Only the OpenAI and Anthropic clients are wrapped in TypeScript |
 
 ## Considered 💭
 

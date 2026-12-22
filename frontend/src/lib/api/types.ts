@@ -11,6 +11,7 @@ export type ProjectSettings = S["ProjectSettings"];
 export type Environment = S["EnvironmentOut"];
 export type ApiKey = S["ApiKeyOut"];
 export type ApiKeyCreated = S["ApiKeyCreated"];
+export type ApiKeyRotated = S["ApiKeyRotated"];
 export type OrgMember = S["MemberOut"];
 export type ProjectMember = S["ProjectMemberOut"];
 export type Invitation = S["InvitationOut"];

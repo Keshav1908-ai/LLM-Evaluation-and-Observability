@@ -6,8 +6,9 @@ from fastapi import APIRouter, Query, Response
 from sqlalchemy import func, select
 
 from app.core.deps import CurrentUser, DbSession
+from app.core.mailer import invitation_mail, send_in_background
 from app.core.pagination import Page
-from app.models import AuditLog, OrganizationInvitation, User
+from app.models import AuditLog, Organization, OrganizationInvitation, User
 from app.modules.organizations.schemas import (
     AuditLogOut,
     InvitationOut,
@@ -50,8 +51,6 @@ async def create_organization(body: OrganizationCreate, user: CurrentUser, db: D
 async def update_organization(org_id: uuid.UUID, body: OrganizationUpdate, user: CurrentUser, db: DbSession) -> OrganizationOut:
     svc = OrganizationService(db)
     member = await svc.require_admin(org_id, user)
-    from app.models import Organization
-
     org = await db.get(Organization, org_id)
     assert org is not None
     org.name = body.name.strip()
@@ -74,6 +73,13 @@ async def list_members(org_id: uuid.UUID, user: CurrentUser, db: DbSession) -> l
 @router.post("/{org_id}/members", response_model=InviteOut, status_code=201)
 async def invite_member(org_id: uuid.UUID, body: InviteRequest, user: CurrentUser, db: DbSession) -> InviteOut:
     status = await OrganizationService(db).invite(org_id, user, body.email, body.role, body.project_id, body.project_role)
+    org = await db.get(Organization, org_id)
+    send_in_background(
+        invitation_mail(
+            body.email.lower().strip(), org.name if org else "your organization", user.full_name or user.email, body.role,
+            existing_user=status == "added",
+        )
+    )
     return InviteOut(status=status, email=body.email, role=body.role)  # type: ignore[arg-type]
 
 

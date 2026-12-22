@@ -5,6 +5,7 @@ from sqlalchemy import select
 
 from app.core.config import get_settings
 from app.core.deps import CurrentPrincipal, CurrentUser, DbSession, client_ip
+from app.core.mailer import password_reset_mail, send_in_background
 from app.models import Organization, OrganizationMember
 from app.modules.auth.schemas import (
     ChangePasswordRequest,
@@ -112,6 +113,9 @@ async def change_password(body: ChangePasswordRequest, principal: CurrentPrincip
 @router.post("/forgot-password", response_model=ForgotPasswordOut)
 async def forgot_password(body: ForgotPasswordRequest, db: DbSession) -> ForgotPasswordOut:
     token = await AuthService(db).request_password_reset(body.email)
+    if token is not None:
+        # Sent in the background so the response time does not reveal whether the account exists.
+        send_in_background(password_reset_mail(body.email.lower().strip(), token))
     expose = get_settings().expose_reset_tokens and not get_settings().is_production
     return ForgotPasswordOut(
         message="If an account exists for that email, a reset link has been issued.",

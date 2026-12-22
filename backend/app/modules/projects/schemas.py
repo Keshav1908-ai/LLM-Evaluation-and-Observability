@@ -97,6 +97,9 @@ class NotificationSettings(BaseModel):
 class ProjectSettings(BaseModel):
     redaction: RedactionPolicy = RedactionPolicy()
     retention_days: int = Field(default=30, ge=1, le=3650)
+    # Evaluation runs (and their per-record results) finished longer ago than this are deleted. None keeps them forever.
+    # Runs used as a baseline by an experiment or another run are always kept.
+    evaluation_retention_days: int | None = Field(default=None, ge=1, le=3650)
     store_payloads: bool = True
     notifications: NotificationSettings = NotificationSettings()
 
@@ -122,6 +125,17 @@ class ApiKeyOut(BaseModel):
 
 class ApiKeyCreated(ApiKeyOut):
     key: str = Field(description="Shown exactly once. Store it securely.")
+
+
+class ApiKeyRotate(BaseModel):
+    grace_hours: int | None = Field(
+        default=None, ge=0, le=24 * 30,
+        description="How long the old key keeps working. 0 revokes it now. Defaults to API_KEY_ROTATION_GRACE_HOURS_DEFAULT.",
+    )
+
+
+class ApiKeyRotated(ApiKeyCreated):
+    replaced: ApiKeyOut = Field(description="The previous key, with its new expiry (or revocation) time.")
 
 
 class RetentionRunOut(BaseModel):

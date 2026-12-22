@@ -69,8 +69,31 @@ class Settings(BaseSettings):
     # Comma-separated importable modules registering @custom_evaluator functions.
     evaluator_plugins: str | None = None
 
-    # Expose password-reset tokens in API responses (development only; there is no mailer).
+    # Expose password-reset tokens in API responses (development only, so the flow works without a mailer).
     expose_reset_tokens: bool = True
+
+    # Outbound email (invitations, password reset, email alerts). See app/core/mailer.py.
+    mail_backend: Literal["disabled", "console", "smtp", "memory"] = "console"
+    mail_from: str = "LLMInsight <no-reply@localhost>"
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_username: str | None = None
+    smtp_password: str | None = None
+    smtp_starttls: bool = True
+    smtp_ssl: bool = False
+    smtp_timeout_seconds: float = 10
+    # Base URL of the web app, used to build links in emails.
+    public_app_url: str = "http://localhost:3000"
+
+    # Retention for records outside the per-project trace window (0 keeps them forever).
+    notification_retention_days: int = Field(default=90, ge=0)
+    audit_log_retention_days: int = Field(default=365, ge=0)
+
+    # Custom redaction patterns run with a per-string time budget so a pathological regex cannot stall ingestion.
+    redaction_regex_timeout_ms: int = Field(default=50, ge=1)
+
+    # Overlap window when an API key is rotated: the old key keeps working this long (hours).
+    api_key_rotation_grace_hours_default: int = Field(default=24, ge=0, le=24 * 30)
 
     @field_validator("cors_origins", mode="before")
     @classmethod
@@ -92,6 +115,10 @@ class Settings(BaseSettings):
                 problems.append("COOKIE_SECURE must be true")
             if self.expose_reset_tokens:
                 problems.append("EXPOSE_RESET_TOKENS must be false")
+            if self.mail_backend in ("console", "memory"):
+                problems.append("MAIL_BACKEND must be smtp or disabled (console would log reset links)")
+            if self.mail_backend == "smtp" and not self.smtp_host:
+                problems.append("SMTP_HOST must be set when MAIL_BACKEND=smtp")
             if problems:
                 raise ValueError("Unsafe production configuration: " + "; ".join(problems))
         return self

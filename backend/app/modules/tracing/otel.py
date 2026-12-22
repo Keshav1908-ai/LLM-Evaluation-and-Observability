@@ -1,4 +1,7 @@
-"""OTLP/HTTP JSON trace ingestion mapped onto the internal trace model.
+"""OTLP/HTTP trace ingestion (JSON or protobuf, optionally gzip-compressed) mapped onto the internal trace model.
+
+Protobuf bodies (Content-Type: application/x-protobuf) are decoded with opentelemetry-proto and converted to the
+OTLP JSON shape, so both encodings share one mapping.
 
 Mapping (OpenTelemetry GenAI semantic conventions where available):
   traceId / spanId / parentSpanId      -> trace_identifier / span_identifier / parent_span_identifier
@@ -23,7 +26,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 
 from app.core.deps import DbSession
-from app.core.errors import ValidationAppError
+from app.core.errors import PayloadTooLargeError, ValidationAppError
 from app.modules.tracing.ingestion import TraceIngestionService
 from app.modules.tracing.router import Ingest, _check_batch
 from app.modules.tracing.schemas import ErrorIn, IngestResult, SpanIn, TraceIn
@@ -160,15 +163,71 @@ def otlp_to_traces(payload: dict[str, Any]) -> list[TraceIn]:
     return traces
 
 
+def otlp_protobuf_to_dict(body: bytes) -> dict[str, Any]:
+    """Decode an ExportTraceServiceRequest into the OTLP/JSON structure (ids as lowercase hex, as the JSON spec says)."""
+    from google.protobuf.json_format import MessageToDict
+    from google.protobuf.message import DecodeError
+    from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
+
+    req = ExportTraceServiceRequest()
+    try:
+        req.ParseFromString(body)
+    except DecodeError as exc:
+        raise ValidationAppError("Malformed OTLP protobuf body") from exc
+    out = MessageToDict(req)
+    # MessageToDict renders bytes fields as base64; replace ids with hex taken straight from the message.
+    for rs_msg, rs in zip(req.resource_spans, out.get("resourceSpans", []), strict=False):
+        for ss_msg, ss in zip(rs_msg.scope_spans, rs.get("scopeSpans", []), strict=False):
+            for sp_msg, sp in zip(ss_msg.spans, ss.get("spans", []), strict=False):
+                sp["traceId"] = sp_msg.trace_id.hex()
+                sp["spanId"] = sp_msg.span_id.hex()
+                if sp_msg.parent_span_id:
+                    sp["parentSpanId"] = sp_msg.parent_span_id.hex()
+                else:
+                    sp.pop("parentSpanId", None)
+    return out
+
+
+def _decompress(body: bytes, encoding: str, limit: int) -> bytes:
+    encoding = encoding.strip().lower()
+    if encoding in ("", "identity"):
+        return body
+    if encoding != "gzip":
+        raise ValidationAppError(f"Unsupported Content-Encoding '{encoding}' (use gzip or none)", code="unsupported_media_type")
+    import zlib
+
+    d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    try:
+        out = d.decompress(body, limit + 1 if limit else 0)
+    except zlib.error as exc:
+        raise ValidationAppError("Malformed gzip body") from exc
+    if limit and (len(out) > limit or d.unconsumed_tail):
+        raise PayloadTooLargeError("Decompressed body is too large")
+    return out
+
+
 @router.post("/v1/traces", response_model=IngestResult, status_code=202)
 async def otlp_ingest(request: Request, ctx: Ingest, db: DbSession) -> IngestResult:
-    ctype = request.headers.get("content-type", "")
-    if "json" not in ctype:
-        raise ValidationAppError("Only OTLP/HTTP JSON is supported (Content-Type: application/json)", code="unsupported_media_type")
-    try:
-        payload = await request.json()
-    except ValueError as exc:
-        raise ValidationAppError("Malformed JSON body") from exc
+    ctype = request.headers.get("content-type", "").split(";")[0].strip().lower()
+    is_proto = ctype in ("application/x-protobuf", "application/protobuf")
+    if not is_proto and "json" not in ctype:
+        raise ValidationAppError(
+            "Content-Type must be application/json or application/x-protobuf (OTLP/HTTP)", code="unsupported_media_type"
+        )
+    from app.core.config import get_settings
+
+    body = _decompress(await request.body(), request.headers.get("content-encoding", ""), get_settings().max_request_body_bytes)
+    if is_proto:
+        payload = otlp_protobuf_to_dict(body)
+    else:
+        import json
+
+        try:
+            payload = json.loads(body)
+        except ValueError as exc:
+            raise ValidationAppError("Malformed JSON body") from exc
+        if not isinstance(payload, dict):
+            raise ValidationAppError("OTLP JSON body must be an object")
     traces = otlp_to_traces(payload)
     _check_batch(len(traces))
     persisted, stats = await TraceIngestionService(db, ctx.project, source="otel").ingest(traces)

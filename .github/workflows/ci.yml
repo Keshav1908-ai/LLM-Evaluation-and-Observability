@@ -75,6 +75,21 @@ jobs:
       - run: ruff check src tests
       - run: pytest -q -m "not live"
 
+  sdk-js:
+    name: TypeScript SDK · tests (Node 18 – 24)
+    runs-on: ubuntu-latest
+    strategy:
+      matrix: { node: ["18", "20", "24"] }
+    defaults: { run: { working-directory: llminsight-sdk-js } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "${{ matrix.node }}", cache: npm, cache-dependency-path: llminsight-sdk-js/package-lock.json }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
   frontend:
     name: Frontend · lint, typecheck, unit tests, build
     runs-on: ubuntu-latest
@@ -122,6 +137,13 @@ jobs:
           export LLMINSIGHT_HOST=http://127.0.0.1:8000
           export LLMINSIGHT_API_KEY="$(head -n1 ../seed-key.txt)"
           pytest -q -m live
+      - name: TypeScript SDK live test against the running API
+        working-directory: llminsight-sdk-js
+        run: |
+          npm ci
+          export LLMINSIGHT_LIVE_HOST=http://127.0.0.1:8000
+          export LLMINSIGHT_LIVE_API_KEY="$(head -n1 ../seed-key.txt)"
+          npm run test:live
       - name: Build and start the web app
         working-directory: frontend
         run: |

@@ -18,6 +18,7 @@ os.environ.update(
         "LOG_LEVEL": "WARNING",
         "SECRET_KEY": "test-secret-key-0123456789",
         "ALERT_SWEEP_INTERVAL_SECONDS": "3600",
+        "MAIL_BACKEND": "memory",
     }
 )
 

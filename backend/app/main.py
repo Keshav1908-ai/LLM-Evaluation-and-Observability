@@ -64,8 +64,10 @@ async def _startup() -> None:
 
 
 async def _shutdown() -> None:
+    from app.core.mailer import drain_mail
     from app.jobs.queue import shutdown_queue
 
+    await drain_mail()
     await shutdown_queue()
     await dispose_engine()
 

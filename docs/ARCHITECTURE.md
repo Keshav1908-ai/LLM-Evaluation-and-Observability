@@ -16,7 +16,8 @@ flowchart LR
     subgraph Clients
         B["Browser"]
         SDK["Python SDK<br/>@observe · OpenAI/Anthropic/LangChain/FastAPI"]
-        OT["Any OpenTelemetry exporter<br/>(OTLP/HTTP JSON)"]
+        TSSDK["TypeScript SDK<br/>observe · OpenAI/Anthropic"]
+        OT["Any OpenTelemetry exporter<br/>(OTLP/HTTP protobuf or JSON)"]
     end
 
     subgraph Web["Next.js :3000"]
@@ -34,16 +35,18 @@ flowchart LR
     subgraph Jobs["Job runner"]
         Q["ARQ worker (Redis)<br/>or in-process InlineQueue"]
         EV["Evaluation engine<br/>21 metrics + LLM judge"]
-        SW["Periodic sweeps<br/>alerts · retention"]
+        SW["Periodic sweeps<br/>alerts · retention<br/>(traces, eval runs, notifications, audit)"]
     end
 
     DB[("PostgreSQL 16<br/>or SQLite (dev)")]
     R[("Redis (optional)<br/>queue + rate limits")]
     LLM["LLM provider APIs"]
     HOOK["Webhook endpoints"]
+    SMTP["SMTP server (optional)"]
 
     B --> UI --> RW --> MW
     SDK -- "Bearer lli_…" --> MW
+    TSSDK -- "Bearer lli_…" --> MW
     OT -- "Bearer lli_…" --> MW
     MW --> AUTH --> MOD
     MOD --> DB
@@ -55,6 +58,8 @@ flowchart LR
     EV --> DB
     Q --> SW --> DB
     SW --> HOOK
+    SW --> SMTP
+    MOD -- "reset links · invitations" --> SMTP
 ```
 
 The same code runs in both infrastructure modes:
@@ -73,6 +78,7 @@ backend/app/
   main.py                 app factory, middleware, router registration, /health, /metrics
   core/                   config, database, security (Argon2, tokens), crypto (Fernet), errors,
                           logging, pagination, rate_limit, body_limit, redaction, telemetry, audit,
+                          mailer (disabled | console | smtp | memory),
                           permissions (RBAC matrix), deps (auth + ProjectContext)
   models/                 SQLAlchemy 2 models, one module per domain
   modules/<domain>/       router.py · service.py · schemas.py (tracing also has repository.py)
@@ -106,7 +112,7 @@ migrations/               Alembic: 0001 initial schema, 0002 analytics covering 
 ```
 SDK batch / REST / OTLP-JSON
    → schema validation (Pydantic)
-   → redaction (project policy: emails, keys, cards, phones, custom regex)
+   → redaction (project policy: emails, keys, cards, phones, custom regex with a per-string time budget)
    → cost estimation (versioned pricing lookup at span start_time)
    → upsert trace by (project_id, trace_identifier)   ← idempotent
    → upsert spans by (trace_id, span_identifier)      ← idempotent
@@ -115,7 +121,7 @@ SDK batch / REST / OTLP-JSON
 
 Traces can arrive in several batches (the SDK flushes spans as they finish); upserting by external identifier makes retries and partial delivery safe. Listing queries never load `input`/`output` payload columns (`deferred` loading).
 
-OTLP: `POST /api/v1/otel/v1/traces` accepts OTLP/HTTP **JSON**. `gen_ai.*` semantic-convention attributes map to model/token fields; `llminsight.*` attributes map to span type etc.; all other attributes are preserved under `metadata.otel_attributes`.
+OTLP: `POST /api/v1/otel/v1/traces` accepts OTLP/HTTP **protobuf** (decoded with `opentelemetry-proto` into the OTLP JSON shape, ids rendered as hex) and **JSON**, either optionally gzip-compressed. Decompression is bounded by `MAX_REQUEST_BODY_BYTES`. `gen_ai.*` semantic-convention attributes map to model/token fields; `llminsight.*` attributes map to span type etc.; all other attributes are preserved under `metadata.otel_attributes`.
 
 ## 6. Provider abstraction
 
@@ -165,7 +171,7 @@ Next.js App Router, React 19, TypeScript, Tailwind v4, shadcn/ui-style component
 
 ```
 frontend/src/
-  app/(marketing)/        landing page
+  app/page.tsx            landing page
   app/(auth)/             login, register, forgot/reset password, onboarding
   app/(app)/              authenticated shell (sidebar + topbar) and all product pages
   components/ui/          design-system primitives
@@ -176,13 +182,26 @@ frontend/src/
 
 All data is fetched from the backend; there are no hard-coded metrics. The `/api/*` path is rewritten to the backend, so session cookies are first-party and CSRF uses the double-submit header.
 
-## 11. Observability of LLMInsight itself
+## 11. Outbound email
+
+`core/mailer.py` defines one `Mailer` interface with four backends:
+
+| Backend | Behaviour |
+|---|---|
+| `console` | Development default. Writes messages to the log. |
+| `smtp` | stdlib `smtplib` in a worker thread, so the event loop never blocks. STARTTLS or implicit TLS. |
+| `disabled` | Sends nothing. |
+| `memory` | Keeps messages in an outbox (tests). |
+
+Request handlers use `send_in_background`, so a slow or failing mail server never fails or delays the request. For password resets this also means response time doesn't reveal whether the account exists. The email alert channel awaits the send and records the result in the alert event's `deliveries`. Production refuses `console`.
+
+## 12. Observability of LLMInsight itself
 
 * Structured JSON logs (request id, route, status, latency; secrets never logged).
 * Prometheus metrics at `/metrics`.
 * OpenTelemetry tracing of FastAPI when `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
 
-## 12. Scalability path
+## 13. Scalability path
 
 1. Move ingestion behind a queue (Redis stream) and a dedicated ingestion worker.
 2. Hourly rollup tables / materialized views for analytics; ClickHouse for very high trace volume.

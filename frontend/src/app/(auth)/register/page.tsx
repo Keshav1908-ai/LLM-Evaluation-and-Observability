@@ -21,6 +21,11 @@ export default function RegisterPage() {
     resolver: zodResolver(registerSchema),
     defaultValues: { full_name: "", email: "", password: "", confirm: "" },
   });
+  // Invitation emails link to /register?email=…; prefill it so the invite is matched on sign-up.
+  React.useEffect(() => {
+    const invited = new URLSearchParams(window.location.search).get("email");
+    if (invited) form.setValue("email", invited);
+  }, [form]);
 
   const onSubmit = form.handleSubmit(async ({ full_name, email, password }) => {
     const values = { full_name, email, password };

@@ -22,8 +22,9 @@ LLMInsight stores prompts, model outputs and provider credentials for several or
 | Login enumeration | Unknown emails run a dummy Argon2 verification, so response time doesn't reveal whether an account exists. The error message is the same in both cases. |
 | Sessions | Opaque random token (`secrets.token_urlsafe(32)`) in an `HttpOnly`, `SameSite=Lax` cookie (`Secure` when `COOKIE_SECURE=true`). Only the SHA-256 of the token is stored. Sessions expire (`SESSION_TTL_HOURS`) and are revoked on logout, on password change (other sessions) and on password reset (all sessions). |
 | CSRF | Double-submit token: a second, readable cookie whose value must be echoed in `X-CSRF-Token` on every state-changing request made with a session. It is compared in constant time against the value bound to the session. API-key requests are not cookie-based and don't need it. |
-| Password reset | Single-use tokens, stored hashed, expire after `PASSWORD_RESET_TTL_MINUTES`. No mail transport ships, so in development the token is returned by the API (`EXPOSE_RESET_TOKENS=true`); production refuses to start with that enabled. |
+| Password reset | Single-use tokens, stored hashed, expire after `PASSWORD_RESET_TTL_MINUTES`. The reset link is emailed through the configured mailer (`MAIL_BACKEND`). The email is sent in the background, so response time doesn't reveal whether the account exists. In development the token is also returned by the API (`EXPOSE_RESET_TOKENS=true`); production refuses to start with that enabled. |
 | Machine credentials | Project API keys `lli_<43 random chars>`. They are scoped (`ingest`, `read`, `prompts`), optionally expiring, and revocable. Only a SHA-256 hash and a 12-character display prefix are stored; the full key is shown once at creation. `last_used_at` is updated at most once a minute. |
+| Key rotation | `POST /projects/{id}/api-keys/{key_id}/rotate` issues a replacement with the same name, scopes and lifetime. The old key keeps working for a grace period (`grace_hours`, default `API_KEY_ROTATION_GRACE_HOURS_DEFAULT`); `0` revokes it at once. The grace never extends the old key past its own expiry. Each rotation is audit-logged with both prefixes. |
 
 ## Authorization and tenant isolation
 
@@ -49,18 +50,24 @@ LLMInsight stores prompts, model outputs and provider credentials for several or
   - `ENCRYPTION_KEY` is set.
   - `COOKIE_SECURE=true`.
   - `EXPOSE_RESET_TOKENS=false`.
+  - `MAIL_BACKEND` is `smtp` (with `SMTP_HOST`) or `disabled`. `console` would write reset links into log storage.
 - **Repository hygiene.** `.env` files are git-ignored; only `.env.example` files with development placeholders are committed. CI uses throwaway values.
 
 ## Data protection
 
 - **Redaction at ingest.** Configurable per project (Settings → Data & privacy). It runs before anything is written to the database:
   - Built-in detectors: API keys and tokens, credit-card-like numbers, email addresses, phone numbers and IPv4 addresses.
-  - Custom regular expressions.
+  - Custom regular expressions. They run on the `regex` engine with a per-string time budget (`REDACTION_REGEX_TIMEOUT_MS`, default 50 ms). If a pattern runs out of time on a value, the whole value is replaced with `[REDACTED:timeout]`: it fails closed and is never stored unredacted. When the policy is saved, patterns are probed with adversarial inputs, and ones that backtrack catastrophically, or that match the empty string, are rejected.
   - Key-based redaction for JSON fields such as `password`, `authorization` and `api_key`, at any depth.
   - Matches become `[REDACTED:<rule>]`.
 - **Payload storage switch.** `store_payloads=false` keeps timing, tokens, cost and status but drops inputs and outputs at ingest.
 - **SDK-side controls.** `capture_content=False` sends no inputs or outputs at all, and a `redact=` hook runs in your process before data leaves it.
-- **Retention.** Traces older than `retention_days` are deleted by a scheduled sweep (hourly by default; `RETENTION_SWEEP_INTERVAL_SECONDS`) or on demand. Each scheduled deletion is audit-logged as a system action.
+- **Retention.** A scheduled sweep (hourly by default; `RETENTION_SWEEP_INTERVAL_SECONDS`), also runnable on demand, deletes:
+  - traces older than the project's `retention_days`;
+  - finished evaluation runs (with their results) older than the project's `evaluation_retention_days`, when set. Runs still used as a baseline are kept;
+  - notifications older than `NOTIFICATION_RETENTION_DAYS` (90) and audit log entries older than `AUDIT_LOG_RETENTION_DAYS` (365). Either can be set to 0 to keep forever.
+
+  Each scheduled project deletion is audit-logged as a system action.
 - **Deletion.** Projects, traces, datasets, prompts and evaluation runs can be deleted by users with the matching permission. Deletes cascade at the database level.
 
 ## Abuse and resource limits
@@ -90,7 +97,14 @@ LLMInsight stores prompts, model outputs and provider credentials for several or
 
 ## Verification
 
-- **Backend tests (run on both SQLite and PostgreSQL in CI)** cover authentication flows, CSRF, session revocation, RBAC and tenant isolation, API-key scopes, redaction, the webhook SSRF guard, body and batch limits, and the retention sweep.
+- **Backend tests (run on both SQLite and PostgreSQL in CI)** cover:
+  - authentication flows, CSRF and session revocation
+  - RBAC, tenant isolation, API-key scopes and API-key rotation
+  - redaction, including regex time limits
+  - the webhook SSRF guard
+  - body and batch limits, and bounded gzip decompression on the OTLP endpoint
+  - mail delivery: reset links, invitations and email alerts
+  - every retention policy
 - **Playwright** checks:
   - Unauthenticated redirects.
   - Wrong-password handling.
@@ -100,11 +114,10 @@ LLMInsight stores prompts, model outputs and provider credentials for several or
 ## Known limitations
 
 - **No MFA, SSO or SCIM.** Accounts are email and password only.
-- **No mail transport.** Invitations and password resets aren't emailed; email alert deliveries are recorded as "skipped".
-- **Custom redaction patterns use Python's backtracking `re`.** A pathological pattern can slow ingestion for that project. Only project owners can set patterns, and they are length-limited (500 characters), but there is no regex timeout.
+- **SMTP only.** Mail goes through stdlib `smtplib` (STARTTLS or implicit TLS). There is no provider API integration, no bounce handling and no retry queue: a failed send is logged and dropped.
 - **The in-memory rate limiter is per process.** Use Redis (`REDIS_URL`) when running several API workers.
 - **Encryption key rotation is not automated.** Changing `ENCRYPTION_KEY` makes stored provider keys unreadable until they are re-entered.
-- **Retention covers traces and spans only.** Evaluation results and datasets are kept until deleted.
+- **Datasets and prompts are not subject to retention.** They are kept until deleted.
 
 ## Reporting a vulnerability
 

@@ -1,7 +1,7 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, KeyRound, Plus } from "lucide-react";
+import { AlertTriangle, KeyRound, Plus, RefreshCw } from "lucide-react";
 import * as React from "react";
 import { toast } from "sonner";
 
@@ -11,8 +11,8 @@ import { Field, Input, NativeSelect } from "@/components/ui/form";
 import { Confirm, Dialog, DialogContent, DialogFooter } from "@/components/ui/overlays";
 import { Badge, Checkbox } from "@/components/ui/primitives";
 import { del, get, post } from "@/lib/api/client";
-import type { ApiKey, ApiKeyCreated } from "@/lib/api/types";
-import { ago, date } from "@/lib/format";
+import type { ApiKey, ApiKeyCreated, ApiKeyRotated } from "@/lib/api/types";
+import { ago, date, dateTime } from "@/lib/format";
 import { useWorkspace } from "@/lib/workspace";
 
 import { ReadOnlyNote, Section, SettingsTable, Td } from "./shared";
@@ -38,6 +38,7 @@ export function ApiKeySettings() {
   const keys = useQuery({ queryKey: key, queryFn: () => get<ApiKey[]>(`/projects/${project.id}/api-keys`), enabled: manage });
   const [creating, setCreating] = React.useState(false);
   const [showRevoked, setShowRevoked] = React.useState(false);
+  const [rotating, setRotating] = React.useState<ApiKey | null>(null);
   if (!manage)
     return (
       <Section title="API keys">
@@ -92,25 +93,32 @@ export function ApiKeySettings() {
                     </Td>
                     <Td>
                       {!k.revoked_at && (
-                        <Confirm
-                          trigger={
-                            <Button variant="danger-ghost" size="sm">
-                              Revoke
+                        <div className="flex justify-end gap-1">
+                          {st.label !== "Expired" && (
+                            <Button variant="ghost" size="sm" onClick={() => setRotating(k)}>
+                              <RefreshCw /> Rotate
                             </Button>
-                          }
-                          title={`Revoke ${k.name}?`}
-                          description="Requests using this key start failing with 401 immediately. This can't be undone."
-                          confirmLabel="Revoke key"
-                          onConfirm={async () => {
-                            try {
-                              await del(`/projects/${project.id}/api-keys/${k.id}`);
-                              toast.success(`${k.name} revoked`);
-                              qc.invalidateQueries({ queryKey: key });
-                            } catch (e) {
-                              toastError(e);
+                          )}
+                          <Confirm
+                            trigger={
+                              <Button variant="danger-ghost" size="sm">
+                                Revoke
+                              </Button>
                             }
-                          }}
-                        />
+                            title={`Revoke ${k.name}?`}
+                            description="Requests using this key start failing with 401 immediately. This can't be undone."
+                            confirmLabel="Revoke key"
+                            onConfirm={async () => {
+                              try {
+                                await del(`/projects/${project.id}/api-keys/${k.id}`);
+                                toast.success(`${k.name} revoked`);
+                                qc.invalidateQueries({ queryKey: key });
+                              } catch (e) {
+                                toastError(e);
+                              }
+                            }}
+                          />
+                        </div>
                       )}
                     </Td>
                   </tr>
@@ -142,6 +150,7 @@ def answer(question: str) -> str:
     ...`}</pre>
       </Section>
       {creating && <CreateKeyDialog onClose={() => setCreating(false)} onCreated={() => qc.invalidateQueries({ queryKey: key })} />}
+      {rotating && <RotateKeyDialog apiKey={rotating} onClose={() => setRotating(null)} onRotated={() => qc.invalidateQueries({ queryKey: key })} />}
     </div>
   );
 }
@@ -164,23 +173,7 @@ function CreateKeyDialog({ onClose, onCreated }: { onClose: () => void; onCreate
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent title={created ? "Copy your new key" : "Create API key"} description={created ? undefined : `For project ${project.name}.`}>
         {created ? (
-          <div className="grid gap-4">
-            <div className="flex items-start gap-2 rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-sm text-warn">
-              <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-              <span>This is the only time the full key is shown. Store it in a secret manager or your .env file.</span>
-            </div>
-            <div className="flex items-center gap-2 rounded-md border border-line bg-sunken p-2">
-              <code data-testid="new-api-key" className="min-w-0 flex-1 font-mono text-xs break-all select-all">
-                {created.key}
-              </code>
-              <CopyButton value={created.key} label="Copy key" />
-            </div>
-            <DialogFooter>
-              <Button variant="primary" onClick={onClose}>
-                I&apos;ve stored it
-              </Button>
-            </DialogFooter>
-          </div>
+          <NewKeyReveal secret={created.key} onClose={onClose} />
         ) : (
           <form
             className="grid gap-4"
@@ -222,6 +215,105 @@ function CreateKeyDialog({ onClose, onCreated }: { onClose: () => void; onCreate
               </Button>
               <Button type="submit" variant="primary" loading={create.isPending} disabled={!name.trim() || !scopes.length}>
                 Create key
+              </Button>
+            </DialogFooter>
+          </form>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function NewKeyReveal({ secret, note, onClose }: { secret: string; note?: React.ReactNode; onClose: () => void }) {
+  return (
+    <div className="grid gap-4">
+      <div className="flex items-start gap-2 rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-sm text-warn">
+        <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+        <span>This is the only time the full key is shown. Store it in a secret manager or your .env file.</span>
+      </div>
+      <div className="flex items-center gap-2 rounded-md border border-line bg-sunken p-2">
+        <code data-testid="new-api-key" className="min-w-0 flex-1 font-mono text-xs break-all select-all">
+          {secret}
+        </code>
+        <CopyButton value={secret} label="Copy key" />
+      </div>
+      {note}
+      <DialogFooter>
+        <Button variant="primary" onClick={onClose}>
+          I&apos;ve stored it
+        </Button>
+      </DialogFooter>
+    </div>
+  );
+}
+
+const GRACE_OPTIONS = [
+  { value: "0", label: "Revoke the old key now" },
+  { value: "1", label: "Keep the old key for 1 hour" },
+  { value: "24", label: "Keep the old key for 24 hours" },
+  { value: "168", label: "Keep the old key for 7 days" },
+];
+
+function RotateKeyDialog({ apiKey, onClose, onRotated }: { apiKey: ApiKey; onClose: () => void; onRotated: () => void }) {
+  const { project } = useWorkspace();
+  const [grace, setGrace] = React.useState("24");
+  const [rotated, setRotated] = React.useState<ApiKeyRotated | null>(null);
+  const rotate = useMutation({
+    mutationFn: () => post<ApiKeyRotated>(`/projects/${project.id}/api-keys/${apiKey.id}/rotate`, { grace_hours: Number(grace) }),
+    onSuccess: (k) => {
+      setRotated(k);
+      onRotated();
+    },
+    onError: (e) => toastError(e),
+  });
+  const oldUntil = rotated ? rotated.replaced.revoked_at ?? rotated.replaced.expires_at : null;
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent
+        title={rotated ? "Copy the replacement key" : `Rotate ${apiKey.name}`}
+        description={rotated ? undefined : "Issues a new key with the same name, scopes and lifetime. Deploy it, then let the old key lapse."}
+      >
+        {rotated ? (
+          <NewKeyReveal
+            secret={rotated.key}
+            onClose={onClose}
+            note={
+              <p className="text-sm text-muted">
+                {rotated.replaced.revoked_at ? (
+                  <>
+                    The old key <Mono>{rotated.replaced.prefix}…</Mono> is revoked.
+                  </>
+                ) : (
+                  <>
+                    The old key <Mono>{rotated.replaced.prefix}…</Mono> keeps working until {oldUntil ? dateTime(oldUntil) : "—"}.
+                  </>
+                )}
+              </p>
+            }
+          />
+        ) : (
+          <form
+            className="grid gap-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              rotate.mutate();
+            }}
+          >
+            <Field label="Overlap" hint="How long both keys work, so running services can switch without downtime.">
+              <NativeSelect value={grace} onChange={(e) => setGrace(e.target.value)}>
+                {GRACE_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </NativeSelect>
+            </Field>
+            <DialogFooter>
+              <Button type="button" variant="secondary" onClick={onClose}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="primary" loading={rotate.isPending}>
+                Rotate key
               </Button>
             </DialogFooter>
           </form>

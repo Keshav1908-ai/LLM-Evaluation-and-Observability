@@ -1,36 +1,38 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# LLMInsight web app
 
-## Getting Started
+This is the LLMInsight UI, built with Next.js (App Router), React 19, TypeScript, Tailwind v4, Radix primitives, TanStack Query and Table, Recharts and Monaco.
 
-First, run the development server:
+The browser only talks to this server. Requests to `/api/*` are proxied to the FastAPI backend (`BACKEND_URL`), so the session cookie stays first-party, and CSRF uses a double-submit header.
+
+## Run
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install          # also copies Monaco into public/monaco (served from this origin, no CDN)
+npm run dev          # http://127.0.0.1:3000, expects the API on BACKEND_URL (default http://127.0.0.1:8000)
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Or start the API and the web app together from the repository root with `./scripts/dev.sh` (or `.\scripts\dev.ps1`).
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Scripts
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+| Command | What it does |
+|---|---|
+| `npm run dev` / `build` / `start` | Next.js development server, production build, production server |
+| `npm run lint` · `npm run typecheck` | ESLint and `tsc --noEmit` |
+| `npm test` | Vitest and Testing Library unit tests |
+| `npm run e2e` | Playwright end-to-end tests. They need a running API and web app, or `E2E_START_SERVERS=1`; see `.env.example`. |
+| `npm run gen:api` | Regenerate `src/lib/api/schema.d.ts` from the running API's OpenAPI document |
 
-## Learn More
+## Layout
 
-To learn more about Next.js, take a look at the following resources:
+```
+src/app/(auth)/       login, register, forgot / reset password, onboarding
+src/app/(app)/        authenticated pages: overview, traces, prompts, datasets, evaluations,
+                      experiments, compare, analytics, alerts, settings
+src/components/       design-system primitives (ui/), app shell, charts, waterfall, data table, settings panels
+src/lib/api/          typed fetch client (CSRF, project header, error envelope) + generated OpenAPI types
+src/lib/              formatting, validation (zod), workspace context, utilities
+e2e/                  Playwright specs
+```
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+API types come from the backend's OpenAPI schema (`src/lib/api/schema.d.ts`). After changing a backend schema, run `npm run gen:api` and fix the type errors it reveals.

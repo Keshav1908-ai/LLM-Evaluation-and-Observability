@@ -15,7 +15,12 @@ from app.core.security import generate_api_key
 from app.core.utils import slugify, unique_suffix
 from app.models import (
     ApiKey,
+    AuditLog,
     Environment,
+    EvaluationResult,
+    EvaluationRun,
+    Experiment,
+    Notification,
     Organization,
     OrganizationMember,
     Project,
@@ -161,6 +166,40 @@ class ProjectService:
             await self.db.commit()
         return key
 
+    async def rotate_api_key(self, project: Project, actor_id: uuid.UUID | None, key_id: uuid.UUID, grace_hours: int) -> tuple[ApiKey, str, ApiKey]:
+        """Issue a replacement key with the same name, scopes and lifetime; the old key keeps working for `grace_hours`.
+
+        Returns (new key, new plaintext secret, old key). grace_hours=0 revokes the old key immediately.
+        """
+        old = await self.db.get(ApiKey, key_id)
+        if old is None or old.project_id != project.id:
+            raise NotFoundError("API key not found")
+        now = utcnow()
+        if old.revoked_at is not None or (old.expires_at is not None and old.expires_at <= now):
+            raise ConflictError("Only an active key can be rotated", code="api_key_inactive")
+        lifetime = (old.expires_at - old.created_at) if old.expires_at is not None else None
+        full, prefix, key_hash = generate_api_key()
+        new = ApiKey(
+            project_id=project.id, name=old.name, prefix=prefix, key_hash=key_hash, scopes=list(old.scopes), created_by=actor_id,
+            expires_at=now + lifetime if lifetime is not None else None,
+        )
+        self.db.add(new)
+        if grace_hours <= 0:
+            old.revoked_at = now
+        else:
+            grace_end = now + timedelta(hours=grace_hours)
+            # Never extend the old key past its own expiry.
+            old.expires_at = min(old.expires_at, grace_end) if old.expires_at is not None else grace_end
+        await self.db.flush()
+        record_audit(
+            self.db, action="api_key.rotate", resource_type="api_key", resource_id=new.id, actor_id=actor_id,
+            organization_id=project.organization_id, project_id=project.id,
+            metadata={"name": old.name, "old_key_id": str(old.id), "old_prefix": old.prefix, "new_prefix": prefix,
+                      "grace_hours": grace_hours, "old_key_valid_until": (old.revoked_at or old.expires_at).isoformat()},
+        )
+        await self.db.commit()
+        return new, full, old
+
     # ------------------------------------------------------------------ retention
 
     async def apply_retention(self, project: Project) -> tuple[int, Any]:
@@ -169,3 +208,47 @@ class ProjectService:
         result = await self.db.execute(delete(Trace).where(Trace.project_id == project.id, Trace.start_time < cutoff))
         await self.db.commit()
         return result.rowcount or 0, cutoff
+
+    async def apply_evaluation_retention(self, project: Project) -> int:
+        """Delete finished evaluation runs older than the project's evaluation_retention_days (results cascade).
+
+        Runs still referenced as a baseline (by an experiment or another run) are kept so regression checks keep working.
+        """
+        days = (project.settings or {}).get("evaluation_retention_days")
+        if not days:
+            return 0
+        cutoff = utcnow() - timedelta(days=int(days))
+        baseline_runs = select(EvaluationRun.baseline_run_id).where(EvaluationRun.baseline_run_id.is_not(None))
+        baseline_exps = select(Experiment.baseline_run_id).where(Experiment.baseline_run_id.is_not(None))
+        ids = (
+            await self.db.scalars(
+                select(EvaluationRun.id).where(
+                    EvaluationRun.project_id == project.id,
+                    EvaluationRun.status.in_(["completed", "failed", "cancelled"]),
+                    EvaluationRun.created_at < cutoff,
+                    EvaluationRun.id.not_in(baseline_runs),
+                    EvaluationRun.id.not_in(baseline_exps),
+                )
+            )
+        ).all()
+        if not ids:
+            return 0
+        # Results first: bulk deletes do not rely on the database honouring ON DELETE CASCADE.
+        await self.db.execute(delete(EvaluationResult).where(EvaluationResult.evaluation_run_id.in_(ids)))
+        await self.db.execute(delete(EvaluationRun).where(EvaluationRun.id.in_(ids)))
+        await self.db.commit()
+        return len(ids)
+
+
+async def apply_global_retention(db: AsyncSession, notification_days: int, audit_days: int) -> dict[str, int]:
+    """Delete notifications and audit log entries older than the platform-wide windows (0 = keep forever)."""
+    out = {"deleted_notifications": 0, "deleted_audit_logs": 0}
+    now = utcnow()
+    if notification_days > 0:
+        r = await db.execute(delete(Notification).where(Notification.created_at < now - timedelta(days=notification_days)))
+        out["deleted_notifications"] = r.rowcount or 0
+    if audit_days > 0:
+        r = await db.execute(delete(AuditLog).where(AuditLog.created_at < now - timedelta(days=audit_days)))
+        out["deleted_audit_logs"] = r.rowcount or 0
+    await db.commit()
+    return out
